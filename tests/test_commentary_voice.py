@@ -579,6 +579,78 @@ def test_the_last_line_must_end_by_the_end_of_the_short(conn, media) -> None:
     assert out[1]["end_s"] <= runtime
 
 
+GO_END = 0.2 + spoken_s("Go", 1.15)
+"""Where "Go" (at 0.2 s, at the base speed) ends."""
+
+
+def _into_go(overlap: float) -> list[dict[str, Any]]:
+    """LONG at 0.6 s, too long at 1.35 by the gap back to "Go"'s end plus `overlap`: it
+    fits only by starting `overlap` seconds before "Go" ends."""
+    nxt = GO_END + spoken_s(LONG, 1.35) - 0.1 - overlap
+    return [spoken("Go", 0.2), spoken(LONG, 0.6), spoken("Chat is not ready", round(nxt, 6))]
+
+
+def test_a_line_may_move_into_the_previous_line_by_up_to_the_slack(conn, media) -> None:
+    clip = _story(conn, 1, _into_go(0.05))
+    run(conn, media, FakeSynth())
+
+    assert _status(conn, clip) == "re_rendering"
+    go, long, _ = _voice(media)["lines"]
+    assert long["speed_used"] == 1.35
+    assert long["start_s"] == pytest.approx(GO_END - 0.05, abs=1e-5)
+    assert go["end_s"] - long["start_s"] == pytest.approx(0.05, abs=1e-5)
+
+
+def test_a_line_needing_more_than_the_slack_into_the_previous_line_is_dropped(conn, media) -> None:
+    clip = _story(conn, 1, _into_go(0.15))
+    with pytest.raises(SkipJob, match=r"line at 0\.6 s is 0\.45 s too long"):
+        run(conn, media, FakeSynth(), alert=[])
+    assert _status(conn, clip) == "archived"
+
+
+def test_the_overlap_is_measured_from_the_previous_lines_real_end(conn, media) -> None:
+    """The middle line is sped up to 1.2 (no shift), so it ends ~0.1 s earlier than at
+    1.15. The last line, 0.07 s too long at 1.35 for the end of the Short, may start
+    0.08 s before that real end; measured from the 1.15 end it would need 0.18 s."""
+    nxt = 2.0 + spoken_s(LONG, 1.15) - 0.11  # LONG overruns at 1.15 by 0.01, fits at 1.2
+    real_end = 2.0 + spoken_s(LONG, 1.2)
+    last = "Chat is not ready"
+    runtime = nxt + spoken_s(last, 1.35) - 0.07
+    lines = [spoken("Go", 0.2), spoken(LONG, 2.0), spoken(last, round(nxt, 6))]
+    clip = _story(conn, 1, lines, runtime=runtime)
+    run(conn, media, FakeSynth())
+
+    assert _status(conn, clip) == "re_rendering"
+    _, long, end = _voice(media)["lines"]
+    assert (long["speed_used"], long["start_s"]) == (1.2, 2.0)
+    assert long["end_s"] == pytest.approx(real_end, abs=1e-5)
+    assert end["speed_used"] == 1.35
+    assert real_end - end["start_s"] == pytest.approx(0.08, abs=1e-5)
+    assert end["end_s"] == pytest.approx(runtime, abs=1e-5)
+
+
+def test_a_line_after_a_moved_line_has_no_room_left(conn, media) -> None:
+    """A moved line ends at the next line's start plus the slack, so that next line
+    cannot move earlier too (guard: same before and after the overlap rule)."""
+    lines = _into_go(0.05)
+    last = lines[2]["text"]
+    runtime = lines[2]["time_s"] + spoken_s(last, 1.35) - 0.02
+    clip = _story(conn, 1, lines, runtime=runtime)
+    at = f"{lines[2]['time_s']:.1f}".replace(".", r"\.")
+    with pytest.raises(SkipJob, match=rf"line at {at} s is 0\.02 s too long"):
+        run(conn, media, FakeSynth(), alert=[])
+    assert _status(conn, clip) == "archived"
+
+
+def test_the_first_line_never_moves_before_zero(conn, media) -> None:
+    """Guard: the slack is an overlap with a previous line, never a start below 0."""
+    runtime = 0.03 + spoken_s(LONG, 1.35) - 0.05
+    clip = _story(conn, 1, [spoken(LONG, 0.03)], runtime=runtime)
+    with pytest.raises(SkipJob, match=r"line at 0\.0 s is 0\.05 s too long"):
+        run(conn, media, FakeSynth(), alert=[])
+    assert _status(conn, clip) == "archived"
+
+
 def test_a_story_that_cannot_fit_is_dropped_and_its_clips_freed(conn, media) -> None:
     dropped = _story(conn, 1, _no_room())  # no room before it either
     kept = _story(conn, 2, LINES)

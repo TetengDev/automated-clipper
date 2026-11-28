@@ -27,10 +27,10 @@ Placement. Each spoken line is synthesised on its own (`tts.KokoroSynth`), cut t
 first word's start and last word's end with 0.04 s of edge, and placed so its first word
 starts at `time_s`. Scripting budgets 3.8 words/s; when a line's last word ends after the
 next spoken line's start + 0.1 s, or after the end of the Short, it is synthesised again
-0.05 faster at a time, up to 1.35. A line still too long at 1.35 moves earlier, at most
-to the end of the line before it (never before 0 s, so the first line never starts
-later than planned), keeping its 1.35 audio. When even that does not fit, the story is
-dropped.
+0.05 faster at a time, up to 1.35. A line still too long at 1.35 moves earlier, keeping
+its 1.35 audio, at most to 0.1 s before the previous spoken line's real end (as placed,
+after its own speed-up or move; owner, 2026-11-29) and never before 0 s. Overlapping
+lines are summed in the mix. When even that does not fit, the story is dropped.
 
 Failures. A story that can never be voiced (an overrun, a line Kokoro cannot speak, an
 unreadable script) is dropped in one transaction fenced on the job's lease: its clip goes
@@ -86,7 +86,9 @@ SPEED_STEP = 5
 MAX_SPEED = round(MAX_VOICE_SPEED * 100)
 """... up to 1.35."""
 SLACK_S = sc.SPOKEN_SLACK_S
-"""A spoken line may end this far after the next one starts (scripting's rule)."""
+"""A spoken line may end this far after the next one starts (scripting's rule). The same
+overlap bounds a line moved earlier: it may start this far before the previous line's
+end (owner, 2026-11-29)."""
 EDGE_S = 0.04
 """Audio kept before a line's first word and after its last."""
 PEAK_DBFS = -1.0
@@ -217,7 +219,7 @@ def place_narration(
         start = line.planned_s
         over = start + take.length - limit(i)
         if over > _EPS:
-            if start - over < prev_end - _EPS:
+            if start - over < max(0.0, prev_end - SLACK_S) - _EPS:
                 raise _Drop(
                     f"the spoken line at {line.planned_s:.1f} s is {over:.2f} s too long even"
                     f" at speed {take.audio.speed:g} with no room before it"

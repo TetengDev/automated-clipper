@@ -208,7 +208,7 @@ def _check_accounts(config_path: Path, cfg: AppConfig) -> AccountsConfig:
 
 @app.command("doctor")
 def doctor_cmd() -> None:
-    """Check ffmpeg, ffprobe, yt-dlp, its challenge solver (Deno) and node.
+    """Check ffmpeg, ffprobe, yt-dlp, its challenge solver (Deno), node and Kokoro (TTS).
 
     Needs no config file or database. Exits 1 when any check failed."""
     from clipper import doctor

@@ -23,6 +23,7 @@ The services share a SQLite database (WAL mode) and a media volume. All of them 
 - Create the directory layout under `/srv/clipper`: `data/`, `data/models/`, `output/`, `config/`, `.env` (with `chmod 600`).
 - Run `chown -R 10001:10001 data output`. The containers run as uid 10001 and need write access. `data/models/` must exist before the first start: compose mounts it read-only into `review` and `monitor` (only the worker writes models), and Docker would create a missing one owned by root, which the worker could not write.
 - `data/models/` (or `CLIPPER_MODELS_DIR`) holds the face-detection model. The worker fetches it once from Google's storage and checks its pinned SHA-256; without it, clips keep the blurred-fill layout.
+- `data/models/kokoro/` holds the Kokoro TTS files for commentary voicing (CLP-147, about 354 MB). The worker fetches them on the first voicing from the kokoro-onnx GitHub release and checks their pinned SHA-256 (see [Local TTS](#local-tts-commentary-voicing)).
 
 ## Secrets
 
@@ -128,6 +129,30 @@ The bitrate cap on the audio download's last fallback leaves one gap. A video wh
 formats are muxed, all above 480p and 3000 kbps, passes the probe, but its audio download
 finds no format. The worker defers it like a player breakage and fails it after 48 h,
 which costs about 96 attempts, each a yt-dlp probe and download.
+
+## Local TTS (commentary voicing)
+
+The `voicing` stage of commentary jobs (CLP-147) speaks each story's lines with
+Kokoro-82M through `kokoro-onnx` 0.6.1 on CPU (onnxruntime; no PyTorch), voice `am_fenrir`
+at speed 1.15 by default (`voice` and `voice_speed` in `config/commentary.yaml`).
+
+- **Model files**: `kokoro-v1.0.onnx` (325 MB) and `voices-v1.0.bin` (28 MB) from the
+  kokoro-onnx GitHub release `model-files-v1.1`, pinned by URL, size and SHA-256 in
+  `clipper.pipeline.tts`. The first voicing fetches them into
+  `CLIPPER_MODELS_DIR/kokoro/` (outbound HTTPS to github.com and its release-asset host,
+  once) under a store lock; every later run checks them (a full hash only when a file's
+  size or mtime changed). Fetch them ahead of time with
+  `docker compose run --rm --entrypoint python worker -m clipper.pipeline.tts fetch /app/data/models/kokoro`
+  (the image's entrypoint is `clipper`). `clipper doctor` warns
+  while they are missing and fails when one does not match its pin.
+- **Isolation**: each synthesis runs in a child process (`python -I -m
+  clipper.pipeline.tts synth`) with a timeout, the render children's clean environment (no
+  secrets) and its own process group. espeak-ng (from the `espeakng-loader` wheel, GPL-3,
+  loaded as a library) is copied into a temp dir and loaded from there, which fails on the
+  container's noexec `/tmp`, so the child's `TMPDIR` is `<job media>/.tts_tmp` on the data
+  volume; the stage removes it when it ends.
+- **Cost**: about 0.7 s of CPU per second of speech (spike: real-time factor 0.68, 0.5 GB
+  peak memory), so a day's 3 Shorts take well under a minute.
 
 ## Local transcription
 

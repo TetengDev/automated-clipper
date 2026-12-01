@@ -1,4 +1,6 @@
+import hashlib
 import logging
+import os
 import shutil
 import sys
 from collections.abc import Mapping, Sequence
@@ -664,3 +666,104 @@ def test_boot_check_alert_failure_is_logged_and_never_raised(
     assert records(caplog, logging.WARNING) == [
         "run-monitor: boot alert not sent: discord webhook returned 500"
     ]
+
+
+# --- Kokoro (CLP-147) ------------------------------------------------------------------------
+
+
+def _kokoro_pins(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
+    from clipper.pipeline import tts
+
+    data = {"kokoro-v1.0.onnx": b"model bytes", "voices-v1.0.bin": b"voice bytes"}
+    files = tuple(
+        tts.ModelFile(name, f"https://x.test/{name}", hashlib.sha256(body).hexdigest(), len(body))
+        for name, body in data.items()
+    )
+    monkeypatch.setattr(tts, "FILES", files)
+    return data
+
+
+def _kokoro(models: Path, versions: Mapping[str, str] | None = None) -> Check:
+    installed = versions if versions is not None else {**VERSIONS, "kokoro-onnx": "0.6.1"}
+    result = run_checks(
+        runner=FakeRunner(healthy()),
+        which=WHICH.get,
+        version=installed.get,
+        platform="linux",
+        scripts_dir=NO_SCRIPTS,
+        env={},
+        models_dir=models,
+    )
+    return {c.name: c for c in result}["kokoro"]
+
+
+def test_kokoro_model_files_verified_are_ok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _kokoro_pins(monkeypatch)
+    (tmp_path / "kokoro").mkdir()
+    for name, body in data.items():
+        (tmp_path / "kokoro" / name).write_bytes(body)
+
+    check = _kokoro(tmp_path)
+
+    assert check.status == "ok"
+    assert check.detail == f"kokoro-onnx 0.6.1, model files verified in {tmp_path / 'kokoro'}"
+
+
+def test_kokoro_missing_model_files_warn_they_are_fetched_on_first_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _kokoro_pins(monkeypatch)
+
+    check = _kokoro(tmp_path)
+
+    assert check.status == "warn"
+    assert "kokoro-v1.0.onnx missing; voices-v1.0.bin missing" in check.detail
+    assert "fetched on first use" in check.detail
+
+
+def test_kokoro_mismatched_model_file_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _kokoro_pins(monkeypatch)
+    (tmp_path / "kokoro").mkdir()
+    (tmp_path / "kokoro" / "kokoro-v1.0.onnx").write_bytes(b"other bytes")
+    (tmp_path / "kokoro" / "voices-v1.0.bin").write_bytes(data["voices-v1.0.bin"])
+
+    check = _kokoro(tmp_path)
+
+    assert check.status == "fail"
+    assert "kokoro-v1.0.onnx size or SHA256 mismatch" in check.detail
+    assert "voices-v1.0.bin" not in check.detail
+
+
+def test_kokoro_hashes_in_full_and_never_trusts_the_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clipper.pipeline import tts
+
+    data = _kokoro_pins(monkeypatch)
+    directory = tmp_path / "kokoro"
+    directory.mkdir()
+    for name, body in data.items():
+        (directory / name).write_bytes(body)
+    tts._write_marker(directory)
+    model = directory / "kokoro-v1.0.onnx"
+    info = model.stat()
+    model.write_bytes(b"X" * len(data["kokoro-v1.0.onnx"]))  # damaged in place
+    os.utime(model, ns=(info.st_atime_ns, info.st_mtime_ns))  # same size and mtime
+
+    check = _kokoro(tmp_path)
+
+    assert check.status == "fail"
+    assert "kokoro-v1.0.onnx size or SHA256 mismatch" in check.detail
+
+
+def test_kokoro_package_missing_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _kokoro_pins(monkeypatch)
+
+    check = _kokoro(tmp_path, versions=VERSIONS)
+
+    assert check.status == "fail"
+    assert check.detail == "kokoro-onnx not installed; run uv sync"

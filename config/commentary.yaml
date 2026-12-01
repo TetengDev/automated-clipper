@@ -35,7 +35,8 @@ defaults:
   min_score: null            # score floor; null = none (default decided from real scores)
   max_streamers_scanned: 50  # trending streamers kept from each day's scan
   excluded_game_ids: []      # added to the gambling categories the code always excludes
-  voice: am_michael
+  voice: am_fenrir           # stock Kokoro voice (CLP-147)
+  voice_speed: 1.15          # about 3.8 words a second; an overrunning line is sped up to 1.35
   music_dir: null            # e.g. /data/music; null = no music
 
 channels:

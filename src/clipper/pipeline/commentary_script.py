@@ -70,7 +70,7 @@ from clipper.commentary import discovery
 from clipper.commentary import script as sc
 from clipper.commentary.config import Channel, CommentaryConfig, CommentarySettings
 from clipper.db import transaction
-from clipper.jobs.models import Job, JobStatus, to_iso
+from clipper.jobs.models import Job, to_iso
 from clipper.jobs.queue import MAX_ATTEMPTS, hold_lease
 from clipper.jobs.stages import PermanentError, SkipJob, StageContext, StageDef
 from clipper.metadata import clean_caption, clean_title
@@ -106,7 +106,6 @@ MAX_REPLY_ATTEMPTS = 2
 MAX_CALLS = 2
 """`claude` calls one run of the stage may make: the first reply's retry or one repair call.
 A worker retry (an invalid reply twice, a storage error) is a new run."""
-WAITING = "commentary scripting waits for voicing and rendering (CLP-147, CLP-148)"
 REPAIR_HEADER = "Repair: these stories were dropped."
 FEEDBACK_LIMIT = 10
 MAX_TITLE_CHARS = 300
@@ -647,10 +646,6 @@ def _write_scripts(
     load: Callable[[StageContext], CommentaryConfig],
     alert: Notify | None,
 ) -> None:
-    from clipper.pipeline import commentary  # imports this module
-
-    if JobStatus.VOICING in commentary.NOT_BUILT or JobStatus.RENDERING in commentary.NOT_BUILT:
-        raise SkipJob(WAITING)  # interim, until CLP-147 and CLP-148 ship
     if count := _stored(ctx.conn, job.id):
         logger.info("job %s: %d stories already scripted", job.id, count)
         return

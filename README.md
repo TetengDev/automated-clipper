@@ -35,6 +35,14 @@ The first run downloads the pinned model (about 1.6 GB for large-v3-turbo) into
 notes are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#local-transcription). Compare models on
 a sample with `uv run clipper bench-transcribe audio.flac --models large-v3-turbo,large-v3`.
 
+Commentary Shorts are voiced locally with Kokoro-82M (`kokoro-onnx`, CLP-147): no TTS
+account, no API key. `uv sync` brings espeak-ng as a wheel (`espeakng-loader`), so there is
+nothing to `brew install`. The first voicing downloads the pinned model files (about
+354 MB, from the kokoro-onnx GitHub release `model-files-v1.1`) into
+`CLIPPER_MODELS_DIR/kokoro/`, verified by SHA256; `uv run clipper doctor` reports them
+missing or wrong. To fetch them ahead of time:
+`uv run python -m clipper.pipeline.tts fetch data/models/kokoro`.
+
 Install with uv only: `pyproject.toml` overrides scenedetect's GUI `opencv-python` dependency
 so that only `opencv-python-headless` is installed, and pip does not honour that override.
 

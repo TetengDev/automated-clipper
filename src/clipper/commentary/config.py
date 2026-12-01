@@ -62,6 +62,8 @@ BRAND_FILE_PATTERN = r"^[a-z0-9_]{1,64}/[A-Za-z0-9_-]{1,64}\.png$"
 absolute path."""
 _RUN_AT_PATTERN = r"^([01]\d|2[0-3]):[0-5]\d$"
 _VOICE_PATTERN = r"^[a-z]{2}_[a-z]+$"
+MIN_VOICE_SPEED, MAX_VOICE_SPEED = 0.5, 1.35
+"""Kokoro's slowest speed, and the fastest a line may be sped up to when it overruns."""
 
 Source = Literal["twitch_clips"]
 
@@ -121,7 +123,11 @@ class CommentarySettings(BaseModel):
     """Trending streamers kept from each day's game scan, besides the pinned ones."""
     excluded_game_ids: tuple[str, ...] = ()
     """Twitch game ids to skip, on top of the gambling categories the code always skips."""
-    voice: str = Field("am_michael", pattern=_VOICE_PATTERN)
+    voice: str = Field("am_fenrir", pattern=_VOICE_PATTERN)
+    """A stock Kokoro voice (owner, 2026-11-26)."""
+    voice_speed: float = Field(1.15, ge=MIN_VOICE_SPEED, le=MAX_VOICE_SPEED)
+    """Kokoro's speed, about 3.8 words a second at 1.15 (owner, 2026-11-26). Voicing speeds
+    a line that overruns up to MAX_VOICE_SPEED (CLP-147)."""
     music_dir: Path | None = None
     """Background music folder (absolute); None: no music."""
 
@@ -177,6 +183,7 @@ class CommentaryOverrides(BaseModel):
     max_streamers_scanned: int | None = Field(None, ge=1, le=500)
     excluded_game_ids: tuple[str, ...] | None = None
     voice: str | None = Field(None, pattern=_VOICE_PATTERN)
+    voice_speed: float | None = Field(None, ge=MIN_VOICE_SPEED, le=MAX_VOICE_SPEED)
     music_dir: Path | None = None
 
     _run_at_quoted = field_validator("run_at", mode="before")(_quoted_time)
@@ -390,7 +397,7 @@ def summary(channel: Channel, settings: CommentarySettings, account: Account) ->
         f"{len(channel.exclude_streamers)} excluded; "
         f"daily at {settings.run_at} {account.timezone}, "
         f"{settings.candidates_per_day} candidates, {settings.stories_per_day} stories, "
-        f"voice {settings.voice}"
+        f"voice {settings.voice} at {settings.voice_speed:g}x"
     )
     if settings.music_dir is not None:
         line += f", music from {settings.music_dir}"

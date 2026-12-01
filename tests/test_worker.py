@@ -828,9 +828,9 @@ def test_a_commentary_day_reaches_the_real_discovery_stage(
 def test_a_commentary_day_reaches_the_real_scripting_stage(
     make_worker: MakeWorker, db: Path
 ) -> None:
-    """Scripting is built (CLP-146), but until voicing and rendering ship (CLP-147,
-    CLP-148) it skips the day before any `claude` call, storing nothing and sending no
-    alert. The stage itself is tested in test_commentary_script.py."""
+    """The worker runs the real scripting stage (CLP-146). This test's commentary.yaml has
+    no channel for the account, so the stage skips before any `claude` call, storing
+    nothing and sending no alert. The stage itself is tested in test_commentary_script.py."""
     pipeline = StubPipeline()
     worker = make_worker(pipeline)
     worker.commentary_stages = build_commentary_stages()
@@ -844,32 +844,14 @@ def test_a_commentary_day_reaches_the_real_scripting_stage(
 
     row = _row(db, job.id)
     assert row["status"] == "skipped"
-    assert (
-        row["skip_reason"]
-        == "commentary scripting waits for voicing and rendering (CLP-147, CLP-148)"
-    )
+    assert row["skip_reason"] == "no commentary channel for account random_gaming_yt"
     assert sum(pipeline.calls.values()) == 0
     assert alerts == []
 
 
-@pytest.mark.parametrize("status", list(commentary.NOT_BUILT))
-def test_every_unbuilt_commentary_status_has_a_placeholder_that_skips(
-    make_worker: MakeWorker, db: Path, status: JobStatus
-) -> None:
-    pipeline = StubPipeline()
-    worker = make_worker(pipeline)
-    worker.commentary_stages = build_commentary_stages()
-    with closing(connect(db)) as conn:
-        job, _ = enqueue(conn, DAY, T0, creator="random_gaming_yt")
-        conn.execute("UPDATE jobs SET status = ? WHERE id = ?", (status.value, job.id))
-
-    assert worker.run_once()
-
-    row = _row(db, job.id)
-    assert row["status"] == "skipped"
-    assert row["skip_reason"].startswith("commentary ")
-    assert "is not built yet (CLP-14" in row["skip_reason"]
-    assert sum(pipeline.calls.values()) == 0  # transcribing/rendering: not the clip stage
+def test_every_commentary_stage_is_built() -> None:
+    assert commentary.NOT_BUILT == {}
+    assert set(commentary.BUILT) == set(COMMENTARY_PIPELINE) - TERMINAL - {JobStatus.DETECTED}
 
 
 def test_build_commentary_stages_covers_the_commentary_chain_only() -> None:

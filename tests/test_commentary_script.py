@@ -51,15 +51,6 @@ def _no_ambient_secrets(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     monkeypatch.delenv("LOGNAME", raising=False)
 
 
-REAL_NOT_BUILT = dict(commentary.NOT_BUILT)
-
-
-@pytest.fixture(autouse=True)
-def _downstream_built(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Most tests run scripting as it will run once voicing and rendering ship."""
-    monkeypatch.setattr(commentary, "NOT_BUILT", {})
-
-
 def _insert_job(conn: sqlite3.Connection, job_id: int, ref: SourceRef, creator: str) -> None:
     conn.execute(
         "INSERT INTO jobs (id, platform, item_id, creator, source_url, status, created_at,"
@@ -1332,7 +1323,7 @@ def test_the_prompt_file_states_the_rules_the_code_enforces():
 
 
 def test_scripting_is_built():
-    assert JobStatus.SCRIPTING not in REAL_NOT_BUILT
+    assert JobStatus.SCRIPTING not in commentary.NOT_BUILT
     assert commentary.BUILT[JobStatus.SCRIPTING] is cscript.STAGE
     assert build_commentary_stages()[JobStatus.SCRIPTING] is cscript.STAGE
 
@@ -1607,30 +1598,12 @@ def test_a_game_without_a_twitch_id_fails_before_any_call(conn, media, day):
     assert fake.calls == []
 
 
-# 2. scripting waits for voicing and rendering
+# 2. scripting runs: voicing and rendering have shipped (CLP-147, CLP-148a)
 
 
-@pytest.mark.parametrize("missing", [JobStatus.VOICING, JobStatus.RENDERING])
-def test_scripting_waits_while_voicing_or_rendering_is_a_placeholder(
-    conn, media, day, monkeypatch, missing
-):
-    # RENDERING shipped with CLP-148a: a literal keeps the guard's rendering case tested.
-    placeholder = REAL_NOT_BUILT.get(missing, (missing.value, "CLP-148"))
-    monkeypatch.setattr(commentary, "NOT_BUILT", {missing: placeholder})
-    fake = FakeCli()
-    alerts: list[str] = []
-    with pytest.raises(SkipJob) as exc:
-        run(conn, media, fake, alerts=alerts)
-    assert (
-        str(exc.value) == "commentary scripting waits for voicing and rendering (CLP-147, CLP-148)"
-    )
-    assert fake.calls == [] and alerts == []
-    assert stories(conn) == []
-    assert set(used(conn).values()) == {None}
-
-
-def test_scripting_runs_once_voicing_and_rendering_are_built(conn, media, day):
-    run(conn, media, FakeCli(reply(kai_story())))  # NOT_BUILT patched empty by the fixture
+def test_scripting_runs_now_that_voicing_and_rendering_are_built(conn, media, day):
+    assert commentary.NOT_BUILT == {}
+    run(conn, media, FakeCli(reply(kai_story())))
     assert len(stories(conn)) == 1
 
 

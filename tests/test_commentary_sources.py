@@ -1233,7 +1233,7 @@ def test_the_worker_runs_both_stages_under_its_lease(
     ).fetchone()
     assert (status, reason) == (
         "skipped",
-        "commentary scripting waits for voicing and rendering (CLP-147, CLP-148)",
+        "no commentary channel for account random_gaming_yt",  # real scripting, no call
     )
     media = tmp_path / "media" / DAY.key
     for cid, kind in zip(ids, ("vertical", "landscape"), strict=True):

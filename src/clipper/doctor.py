@@ -248,6 +248,33 @@ def _node(runner: Runner, which: Which, env: Mapping[str, str]) -> Check:
     return Check("node", "ok", f"{_match(_NODE_VERSION, result.stdout) or 'unknown'} {path}")
 
 
+def _kokoro(version: Lookup, models_dir: Path | None) -> Check:
+    """kokoro-onnx and the pinned Kokoro files (CLP-147). Missing files only warn: the
+    worker fetches them on first use. Files that are there but not the pinned bytes fail
+    (the worker would discard and fetch them again on every day's voicing). Each file is
+    hashed in full (about 1 s for the 354 MB): the store's size-and-mtime marker would
+    miss a file damaged in place."""
+    from clipper.pipeline import tts
+
+    installed = version(tts.ENGINE)
+    if installed is None:
+        return Check("kokoro", "fail", f"{tts.ENGINE} not installed; run uv sync")
+    if models_dir is None:
+        from clipper.pipeline.transcribe import models_dir as models_root
+
+        models_dir = models_root()
+    directory = models_dir / tts.KOKORO_DIR
+    problems = tts.model_problems(directory, use_marker=False)
+    if not problems:
+        return Check(
+            "kokoro", "ok", f"{tts.ENGINE} {installed}, model files verified in {directory}"
+        )
+    detail = "; ".join(f"{name} {why}" for name, why in problems.items())
+    if all(why == "missing" for why in problems.values()):
+        return Check("kokoro", "warn", f"{detail} in {directory} (fetched on first use)")
+    return Check("kokoro", "fail", f"{detail} in {directory}")
+
+
 def run_checks(
     *,
     runner: Runner = run_command,
@@ -256,8 +283,10 @@ def run_checks(
     env: Mapping[str, str] = os.environ,
     platform: str = sys.platform,
     scripts_dir: Path | None = None,
+    models_dir: Path | None = None,
 ) -> list[Check]:
-    """All checks, in order. `scripts_dir` defaults to this Python's scripts dir."""
+    """All checks, in order. `scripts_dir` defaults to this Python's scripts dir,
+    `models_dir` to the model store (CLIPPER_MODELS_DIR, else data/models)."""
     return [
         _ffmpeg_tool("ffmpeg", runner, which),
         _ffmpeg_tool("ffprobe", runner, which),
@@ -265,6 +294,7 @@ def run_checks(
         _ytdlp(version),
         *_solver_checks(runner, which, platform, scripts_dir),
         _node(runner, which, env),
+        _kokoro(version, models_dir),
     ]
 
 

@@ -76,8 +76,12 @@ COPY render/src ./render/src
 COPY assets/brand ./assets/brand
 
 COPY src ./src
+# Kokoro TTS (CLP-147): the package and espeak-ng come as wheels; the model files are not
+# baked in, the first voicing fetches them into $CLIPPER_MODELS_DIR/kokoro (pinned SHA256).
+# espeak-ng is copied to a temp dir and loaded from there, so the synth child's TMPDIR is
+# on the data volume (<job media>/.tts_tmp), never the noexec /tmp tmpfs.
 RUN uv sync --locked --no-dev \
-    && python -I -c "import cv2, scenedetect, mediapipe.tasks.python.vision"
+    && python -I -c "import cv2, scenedetect, mediapipe.tasks.python.vision, kokoro_onnx, espeakng_loader"
 
 RUN useradd --create-home --uid 10001 clipper \
     && mkdir -p /app/data /app/output /app/config \

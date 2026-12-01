@@ -1614,7 +1614,9 @@ def test_a_game_without_a_twitch_id_fails_before_any_call(conn, media, day):
 def test_scripting_waits_while_voicing_or_rendering_is_a_placeholder(
     conn, media, day, monkeypatch, missing
 ):
-    monkeypatch.setattr(commentary, "NOT_BUILT", {missing: REAL_NOT_BUILT[missing]})
+    # Voicing is built (CLP-147); the guard still names it until rendering ships too.
+    placeholder = {JobStatus.VOICING: ("voicing", "CLP-147"), **REAL_NOT_BUILT}[missing]
+    monkeypatch.setattr(commentary, "NOT_BUILT", {missing: placeholder})
     fake = FakeCli()
     alerts: list[str] = []
     with pytest.raises(SkipJob) as exc:
@@ -1625,6 +1627,17 @@ def test_scripting_waits_while_voicing_or_rendering_is_a_placeholder(
     assert fake.calls == [] and alerts == []
     assert stories(conn) == []
     assert set(used(conn).values()) == {None}
+
+
+def test_scripting_still_waits_with_voicing_built_until_rendering_ships(
+    conn, media, day, monkeypatch
+):
+    monkeypatch.setattr(commentary, "NOT_BUILT", REAL_NOT_BUILT)
+    assert JobStatus.VOICING not in REAL_NOT_BUILT  # CLP-147 shipped
+    fake = FakeCli()
+    with pytest.raises(SkipJob, match="waits for voicing and rendering"):
+        run(conn, media, fake)
+    assert fake.calls == []
 
 
 def test_scripting_runs_once_voicing_and_rendering_are_built(conn, media, day):

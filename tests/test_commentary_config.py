@@ -59,7 +59,8 @@ defaults:
   min_clip_views: 1000
   max_streamers_scanned: 50
   excluded_game_ids: []
-  voice: am_michael
+  voice: am_fenrir
+  voice_speed: 1.15
   music_dir: null
 channels:
   - account: random_gaming_yt
@@ -133,7 +134,7 @@ def test_commentary_yaml_loads(tmp_path: Path, accounts: AccountsConfig) -> None
     assert (settings.min_clip_views, settings.max_streamers_scanned) == (1000, 50)
     assert (settings.min_views_per_hour, settings.min_score) == (400, None)
     assert settings.excluded_game_ids == ()
-    assert settings.voice == "am_michael"
+    assert (settings.voice, settings.voice_speed) == ("am_fenrir", 1.15)
     assert settings.music_dir is None
 
 
@@ -155,7 +156,8 @@ def test_defaults_apply_when_left_out(tmp_path: Path, accounts: AccountsConfig) 
         settings.min_score,
         settings.max_streamers_scanned,
         settings.voice,
-    ) == ("06:00", 12, 0.5, 10000, 400, None, 50, "am_michael")
+        settings.voice_speed,
+    ) == ("06:00", 12, 0.5, 10000, 400, None, 50, "am_fenrir", 1.15)
 
 
 def test_aliases_pins_and_excludes_are_optional(tmp_path: Path, accounts: AccountsConfig) -> None:
@@ -186,6 +188,7 @@ def test_channel_overrides_change_only_what_they_set(
     text = (
         COMMENTARY_YAML
         + '    overrides:\n      run_at: "07:30"\n      voice: af_heart\n'
+        + "      voice_speed: 1.25\n"
         + "      excluded_game_ids: [498566]\n      min_clip_views: 5000\n"
         + "      pinned_boost: 1.0\n      max_streamers_scanned: 20\n"
         + "      min_views_per_hour: 900\n      min_score: 250.5\n"
@@ -195,7 +198,7 @@ def test_channel_overrides_change_only_what_they_set(
 
     settings = cfg.settings_for(cfg.channels[0])
     assert settings.run_at_time == time(7, 30)
-    assert settings.voice == "af_heart"
+    assert (settings.voice, settings.voice_speed) == ("af_heart", 1.25)
     assert settings.excluded_game_ids == ("498566",)
     assert (settings.min_clip_views, settings.pinned_boost) == (5000, 1.0)
     assert settings.max_streamers_scanned == 20
@@ -228,8 +231,8 @@ SECOND_YOUTUBE_PIN = '      - name: Speed Two\n        youtube:\n          handl
     ("old", "new", "message"),
     [
         (
-            "  voice: am_michael\n",
-            "  voice: am_michael\n  surprise: 1\n",
+            "  voice: am_fenrir\n",
+            "  voice: am_fenrir\n  surprise: 1\n",
             r"defaults\.surprise: Extra inputs are not permitted",
         ),
         (
@@ -317,7 +320,9 @@ SECOND_YOUTUBE_PIN = '      - name: Speed Two\n        youtube:\n          handl
             "is not a Twitch game id",
         ),
         ("music_dir: null", "music_dir: music", "music_dir must be an absolute path"),
-        ("voice: am_michael", "voice: Michael", r"defaults\.voice"),
+        ("voice: am_fenrir", "voice: Fenrir", r"defaults\.voice"),
+        ("voice_speed: 1.15", "voice_speed: 1.4", r"defaults\.voice_speed"),
+        ("voice_speed: 1.15", "voice_speed: 0.4", r"defaults\.voice_speed"),
         ("prompt: commentary_gaming_v1", "prompt: ../secrets", r"channels\.0\.prompt"),
     ],
 )
@@ -400,7 +405,7 @@ def test_check_config_summarises_commentary_channels(tmp_path: Path) -> None:
     assert (
         "  - random_gaming_yt twitch_clips, prompt commentary_gaming_v1;"
         " games Grand Theft Auto VI; 3 pinned (2 twitch, 1 youtube), 2 excluded;"
-        " daily at 06:00 America/New_York, 12 candidates, 3 stories, voice am_michael"
+        " daily at 06:00 America/New_York, 12 candidates, 3 stories, voice am_fenrir at 1.15x"
     ) in result.output
     assert (
         "note: channel random_gaming_yt: YouTube pinned streamers are not scanned until"
@@ -483,7 +488,7 @@ def test_shipped_commentary_yaml_validates_against_shipped_accounts() -> None:
     assert (settings.trending_boost, settings.pinned_boost) == (0.5, 0.5)
     assert (settings.min_clip_views, settings.max_streamers_scanned) == (10000, 50)
     assert (settings.min_views_per_hour, settings.min_score) == (400, None)
-    assert (settings.voice, settings.music_dir) == ("am_michael", None)
+    assert (settings.voice, settings.voice_speed, settings.music_dir) == ("am_fenrir", 1.15, None)
 
 
 def test_deployment_docs_explain_commentary_accounts() -> None:

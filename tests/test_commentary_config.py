@@ -16,7 +16,9 @@ from clipper.commentary.config import (
     CommentaryOverrides,
     CommentarySettings,
     commentary_path,
+    default_brand_dir,
     load_commentary,
+    missing_icons,
 )
 from clipper.config import ConfigError, load_config
 
@@ -408,6 +410,49 @@ def test_check_config_summarises_commentary_channels(tmp_path: Path) -> None:
     ) in result.output
 
 
+def test_check_config_warns_when_a_channel_icon_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    creators = _config_dir(tmp_path)
+    brand = tmp_path / "brand"
+    brand.mkdir()
+    monkeypatch.setenv("CLIPPER_BRAND_DIR", str(brand))
+
+    result = runner.invoke(app, ["--config", str(creators), "check-config"])
+
+    assert result.exit_code == 0, result.output
+    assert (
+        f"warning: channel random_gaming_yt: icon random_gaming_yt/icon.png is missing from"
+        f" {brand}; every Short of this channel fails to render" in result.stderr
+    )
+
+
+def test_check_config_is_quiet_when_the_channel_icon_is_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    creators = _config_dir(tmp_path)
+    brand = tmp_path / "brand"
+    (brand / "random_gaming_yt").mkdir(parents=True)
+    (brand / "random_gaming_yt" / "icon.png").write_bytes(b"png")
+    monkeypatch.setenv("CLIPPER_BRAND_DIR", str(brand))
+
+    result = runner.invoke(app, ["--config", str(creators), "check-config"])
+
+    assert result.exit_code == 0, result.output
+    assert "icon" not in result.stderr
+
+
+def test_the_repo_ships_the_icon_of_every_configured_channel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CLIPPER_BRAND_DIR", raising=False)
+    repo = Path(__file__).resolve().parents[1]
+    config = repo / "config"
+    accounts = load_accounts(config / "accounts.yaml", load_config(config / "creators.yaml"))
+    commentary = load_commentary(config / "commentary.yaml", accounts)
+    assert missing_icons(commentary, default_brand_dir()) == []
+
+
 def test_check_config_has_no_note_without_youtube_pins(tmp_path: Path) -> None:
     head = COMMENTARY_YAML.split("      - name: IShowSpeed\n", 1)[0]
     creators = _config_dir(tmp_path, head)
@@ -508,3 +553,47 @@ def test_env_example_lists_the_commentary_token() -> None:
     text = (REPO / ".env.example").read_text(encoding="utf-8")
 
     assert "# CLIPPER_REFRESH_TOKEN_RANDOM_GAMING_YT=" in text
+
+
+# --- brand (CLP-148a) ---------------------------------------------------------------------------
+
+
+def test_brand_defaults_off(tmp_path: Path, accounts: AccountsConfig) -> None:
+    (channel,) = load_commentary(_write(tmp_path, COMMENTARY_YAML), accounts).channels
+    assert channel.watermark is False
+    assert channel.display_name is None and channel.watermark_text is None
+    assert channel.icon == "random_gaming_yt/icon.png"  # <account>/icon.png
+
+
+def test_brand_can_be_set_per_channel(tmp_path: Path, accounts: AccountsConfig) -> None:
+    text = COMMENTARY_YAML.replace(
+        "    prompt: commentary_gaming_v1\n",
+        "    prompt: commentary_gaming_v1\n    display_name: Random Gaming\n"
+        "    watermark: true\n    watermark_text: '@RandomGaming'\n    icon: shared/die.png\n",
+    )
+    (channel,) = load_commentary(_write(tmp_path, text), accounts).channels
+    assert (channel.display_name, channel.watermark, channel.watermark_text, channel.icon) == (
+        "Random Gaming", True, "@RandomGaming", "shared/die.png",
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("icon", ["../secrets.png", "/etc/x.png", "a/../../b.png", "icon.svg"])
+def test_brand_icon_must_stay_in_the_brand_folder(
+    tmp_path: Path, accounts: AccountsConfig, icon: str
+) -> None:
+    text = COMMENTARY_YAML.replace(
+        "    prompt: commentary_gaming_v1\n",
+        f"    prompt: commentary_gaming_v1\n    icon: '{icon}'\n",
+    )
+    with pytest.raises(ConfigError):
+        load_commentary(_write(tmp_path, text), accounts)
+
+
+def test_the_shipped_channel_burns_in_its_watermark() -> None:
+    """Owner default (2026-11-29): the watermark is on for random_gaming_yt."""
+    import yaml
+
+    data = yaml.safe_load((REPO / "config" / "commentary.yaml").read_text(encoding="utf-8"))
+    (channel,) = [c for c in data["channels"] if c["account"] == "random_gaming_yt"]
+    assert channel["watermark"] is True
+    assert (REPO / "assets" / "brand" / "random_gaming_yt" / "icon.png").is_file()

@@ -160,6 +160,10 @@ class Format(_Model):
     _clean = field_validator("topic", mode="before")(_text)
 
 
+MAX_STORY_CLIPS = 8
+"""Clips one story may use (each is pre-cut when its Short renders)."""
+
+
 class Story(_Model):
     hook: str = Field(min_length=1, max_length=120)
     lines: list[Line] = Field(min_length=1, max_length=40)
@@ -167,7 +171,7 @@ class Story(_Model):
     title: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
     description: str = Field(min_length=1, max_length=MAX_DESCRIPTION_CHARS)
     hashtags: list[str] = Field(min_length=MIN_HASHTAGS, max_length=MAX_HASHTAGS)
-    clips: list[Excerpt] = Field(min_length=1, max_length=8)
+    clips: list[Excerpt] = Field(min_length=1, max_length=MAX_STORY_CLIPS)
     format: Format
 
     _clean = field_validator("hook", "title", mode="before")(_text)

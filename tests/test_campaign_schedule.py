@@ -17,10 +17,11 @@ from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from clipper import clips
-from clipper.campaigns import Campaign, PostingConfig, render_edl
+from clipper.campaigns import Campaign, PostingConfig, campaign_preflight, render_edl
 from clipper.cli import app
 from clipper.edl import EDL, parse_edl
 from clipper.jobs.models import to_iso
+from clipper.metadata import build_post_metadata, derive_variants
 from clipper.posting import repo
 from clipper.posting.models import OPEN_STATUSES, InvalidPostTransition, Post, PostStatus
 from clipper.posting.scheduler import (
@@ -771,6 +772,34 @@ def test_metadata_for_sets_the_ai_flag_from_the_edl(env: Env, ai: bool) -> None:
     metadata = repo.metadata_for(env.conn, post, edl=edl_of(env, post))
 
     assert metadata.flags["is_aigc"] is ai
+
+
+@pytest.mark.parametrize(("kind", "flagged"), [("generic_tts", False), ("cloned_voice", True)])
+def test_metadata_for_follows_the_narration_kind_at_publish(
+    env: Env, kind: str, flagged: bool
+) -> None:
+    """CLP-148: generic TTS narration sends no AI flag; a cloned voice always does."""
+    [post] = schedule(env, rendered_clip(env, ai=False), account(campaign=None))
+    narration = {"kind": kind, "engine": "kokoro-onnx", "voice": "am_fenrir"}
+    edl = parse_edl({"source": {"path": "s.mp4", "in_s": 0, "out_s": 30}, "narration": narration})
+    sidecar = (env.media_root / post.video_path).with_suffix(".json")
+    sidecar.write_text(json.dumps({"edl": edl.to_props()}))
+
+    metadata = repo.metadata_for(env.conn, post, edl=edl_of(env, post))
+
+    assert metadata.flags["is_aigc"] is flagged
+
+
+def test_a_narrated_clip_is_held_by_a_campaign_ai_ban(env: Env) -> None:
+    """Generic TTS needs no platform label, but it is still AI content for a campaign."""
+    campaign_ = campaign(forbidden=["ai_content"])
+    narration = {"kind": "generic_tts", "engine": "kokoro-onnx", "voice": "am_fenrir"}
+    edl = parse_edl({"source": {"path": "s.mp4", "in_s": 0, "out_s": 30}, "narration": narration})
+    meta = build_post_metadata(derive_variants("T", "C", ["#a", "#b", "#c"]), "tiktok")
+
+    problems = campaign_preflight(campaign_, meta, "tiktok", 30.0, edl, NOW)
+
+    assert any("AI-generated" in p for p in problems)
 
 
 def break_sidecar(env: Env, video_path: str, how: str) -> None:

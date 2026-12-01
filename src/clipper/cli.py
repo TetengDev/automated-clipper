@@ -152,7 +152,9 @@ def _check_commentary(config_path: Path, accounts: AccountsConfig) -> None:
     """Commentary channels summary for check-config (CLP-143)."""
     from clipper.commentary.config import (
         commentary_path,
+        default_brand_dir,
         load_commentary,
+        missing_icons,
         summary,
         unchanneled_accounts,
         youtube_pins_note,
@@ -172,6 +174,8 @@ def _check_commentary(config_path: Path, accounts: AccountsConfig) -> None:
         if (note := youtube_pins_note(channel)) is not None:
             typer.echo(f"note: {note}")
     for warning in unchanneled_accounts(accounts, commentary):
+        typer.echo(f"warning: {warning}", err=True)
+    for warning in missing_icons(commentary, default_brand_dir()):
         typer.echo(f"warning: {warning}", err=True)
 
 

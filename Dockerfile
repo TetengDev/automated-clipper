@@ -51,6 +51,8 @@ ENV UV_COMPILE_BYTECODE=1 \
     PATH="/opt/venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1 \
     CLIPPER_RENDER_DIR=/app/render \
+    # Channel icons for the commentary Shorts' watermark and end card (CLP-148a).
+    CLIPPER_BRAND_DIR=/app/assets/brand \
     # Deno (yt-dlp[pin-deno] wheel, /opt/venv/bin/deno) solves YouTube's player challenges.
     # yt-dlp counts any Deno stderr as a failed solve, so: cache on the tmpfs (the rootfs is
     # read-only; Deno 2.9.8 tolerates that silently, later versions might warn), and no
@@ -71,6 +73,7 @@ COPY --from=render-deps /app/render/node_modules ./render/node_modules
 COPY render/package.json render/package-lock.json render/remotion.config.ts render/tsconfig.json ./render/
 COPY render/schema ./render/schema
 COPY render/src ./render/src
+COPY assets/brand ./assets/brand
 
 COPY src ./src
 RUN uv sync --locked --no-dev \

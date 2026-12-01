@@ -416,3 +416,35 @@ def test_gate_error_log_strips_control_characters(
     monkeypatch.setattr(q, "measure_loudness", _raise(MediaError("bad \x1b[31mred\u202e")))
     _check(_edl([("hi", 10.1, 10.4)]), tmp_path / "v1.mp4", FakeAsr())
     assert "\x1b" not in caplog.text and "\u202e" not in caplog.text and "red" in caplog.text
+
+
+# --- commentary targets (CLP-148a) ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("integrated", "peak", "ok"),
+    [(-13.0, -1.0, True), (-12.1, -2.0, True), (-14.5, -2.0, False), (-13.0, -0.8, False)],
+)
+def test_loudness_window_takes_the_commentary_target(
+    integrated: float, peak: float, ok: bool
+) -> None:
+    assert q.loudness_ok(integrated, peak, target_lufs=-13.0) is ok
+
+
+def test_speech_start_limit_is_a_parameter() -> None:
+    edl = _edl([("hi", 10.29, 10.5)])
+    assert q.edl_reasons(edl) == ["late_speech"]
+    assert q.edl_reasons(edl, speech_start_max_s=0.3) == []
+
+
+def test_check_clip_uses_the_targets_it_is_given(
+    tmp_path: Path, fake_media: dict[str, Any]
+) -> None:
+    fake_media["loudness"] = (-12.8, -1.2)
+    edl = _edl([("hi", 10.29, 10.5)])
+    video = tmp_path / "v1.mp4"
+    assert _check(edl, video, FakeAsr()) == ["late_speech", "loudness"]
+    assert q.check_clip(
+        edl, video, language=None, asr=FakeAsr(), deadline=Deadline(),
+        target_lufs=-13.0, speech_start_max_s=0.3,
+    ) == []  # fmt: skip

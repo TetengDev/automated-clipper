@@ -1,6 +1,10 @@
 import type React from "react";
 import { type CalculateMetadataFunction, Composition } from "remotion";
 import { Clip } from "./Clip";
+import { CommentaryShort } from "./commentary/CommentaryShort";
+import { totalFrames } from "./commentary/timeline";
+import type { CommentaryProps } from "./commentary/types";
+import { parseCommentaryProps } from "./commentary/validate";
 import { FPS, HEIGHT, WIDTH, type Edl } from "./types";
 import { durationInFrames, parseEdl } from "./validate";
 
@@ -33,17 +37,61 @@ const calculateMetadata: CalculateMetadataFunction<Edl> = ({ props }) => {
   return { durationInFrames: durationInFrames(edl, FPS), props: edl };
 };
 
+// Preview props for the commentary Short (`remotion studio`, expects public/sample.mp4).
+const commentaryDefaults: CommentaryProps = {
+  schema_version: 1,
+  duration_s: 5,
+  palette: { name: "yellow", accent: "#FFD400", accent2: "#00E5FF", ink: "#0B0716" },
+  segments: [
+    {
+      kind: "clip",
+      src: "sample.mp4",
+      at_s: 0,
+      duration_s: 5,
+      orientation: "landscape",
+      credit: "Clip: twitch.tv/example",
+    },
+  ],
+  hook: { text: "Nobody expected this", style: "stakes", duration_s: 2 },
+  captions: [],
+  callouts: [],
+  narration: null,
+  duck: { gain: 0.2512, spans: [] },
+  sfx: [],
+  watermark: null,
+  end_card: null,
+  progress_bar: true,
+};
+
+// Validates the props (CommentaryValidationError aborts the render) and sets the length.
+const commentaryMetadata: CalculateMetadataFunction<CommentaryProps> = ({ props }) => {
+  const parsed = parseCommentaryProps(props);
+  return { durationInFrames: totalFrames(parsed, FPS), props: parsed };
+};
+
 export const RemotionRoot: React.FC = () => {
   return (
-    <Composition
-      id="Clip"
-      component={Clip}
-      width={WIDTH}
-      height={HEIGHT}
-      fps={FPS}
-      durationInFrames={150}
-      defaultProps={defaultProps}
-      calculateMetadata={calculateMetadata}
-    />
+    <>
+      <Composition
+        id="Clip"
+        component={Clip}
+        width={WIDTH}
+        height={HEIGHT}
+        fps={FPS}
+        durationInFrames={150}
+        defaultProps={defaultProps}
+        calculateMetadata={calculateMetadata}
+      />
+      <Composition
+        id="CommentaryShort"
+        component={CommentaryShort}
+        width={WIDTH}
+        height={HEIGHT}
+        fps={FPS}
+        durationInFrames={150}
+        defaultProps={commentaryDefaults}
+        calculateMetadata={commentaryMetadata}
+      />
+    </>
   );
 };

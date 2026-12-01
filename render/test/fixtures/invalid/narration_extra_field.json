@@ -1,0 +1,9 @@
+{
+  "source": { "path": "clips/1/v1.mp4", "in_s": 0, "out_s": 28 },
+  "narration": {
+    "kind": "generic_tts",
+    "engine": "kokoro-onnx",
+    "voice": "am_fenrir",
+    "label": false
+  }
+}

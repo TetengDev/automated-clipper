@@ -397,3 +397,17 @@ def test_source_longer_than_the_whole_cap_is_skipped(conn: sqlite3.Connection) -
     with pytest.raises(SkipJob, match="exceeds the daily max_source_hours_per_day"):
         _source_hours(conn, _job(conn, "aaaaaaaaaaa"), 11)
     assert _rows(conn) == []
+
+
+def test_render_slot_is_shared_by_every_render_stage(tmp_path: Path) -> None:
+    """CLP-148a: clip and commentary renders take from the same `max_concurrent_renders`
+    slots under the media root."""
+    with common.render_slot(tmp_path, 1) as held:
+        assert held
+        assert (tmp_path / common.SLOTS_DIR / "0").is_file()
+        with common.render_slot(tmp_path, 1) as other:
+            assert not other
+        with common.render_slot(tmp_path, 2) as second:
+            assert second
+    with common.render_slot(tmp_path, 1) as again:
+        assert again

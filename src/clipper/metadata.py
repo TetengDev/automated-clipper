@@ -38,7 +38,7 @@ from pydantic import (
     model_validator,
 )
 
-from clipper.edl import EDL, has_ai_elements
+from clipper.edl import EDL, requires_ai_label
 from clipper.hashtag_data import (
     CAPITAL_CONFUSABLES,
     CONFUSABLES,
@@ -905,7 +905,7 @@ def build_post_metadata(
     hashtags = [*own, *campaign]
     line = _hashtag_line(hashtags)
     caption = "\n\n".join(part for part in (variant.caption, line) if part)
-    ai = edl is not None and has_ai_elements(edl)
+    ai = edl is not None and requires_ai_label(edl)
     return PostMetadata(
         title=variant.title,
         caption=caption,

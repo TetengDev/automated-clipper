@@ -1,0 +1,543 @@
+{
+  "$defs": {
+    "Callout": {
+      "additionalProperties": false,
+      "properties": {
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "maximum": 2.0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "start_s": {
+          "maximum": 60.0,
+          "minimum": 0,
+          "title": "Start S",
+          "type": "number"
+        },
+        "text": {
+          "maxLength": 60,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "start_s",
+        "duration_s"
+      ],
+      "title": "Callout",
+      "type": "object"
+    },
+    "CaptionLine": {
+      "additionalProperties": false,
+      "properties": {
+        "end_s": {
+          "maximum": 60.0,
+          "minimum": 0,
+          "title": "End S",
+          "type": "number"
+        },
+        "speaker": {
+          "enum": [
+            "ours",
+            "streamer"
+          ],
+          "title": "Speaker",
+          "type": "string"
+        },
+        "start_s": {
+          "maximum": 60.0,
+          "minimum": 0,
+          "title": "Start S",
+          "type": "number"
+        },
+        "words": {
+          "items": {
+            "$ref": "#/$defs/CaptionWord"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "title": "Words",
+          "type": "array"
+        }
+      },
+      "required": [
+        "speaker",
+        "start_s",
+        "end_s",
+        "words"
+      ],
+      "title": "CaptionLine",
+      "type": "object"
+    },
+    "CaptionWord": {
+      "additionalProperties": false,
+      "properties": {
+        "end_s": {
+          "maximum": 60.0,
+          "minimum": 0,
+          "title": "End S",
+          "type": "number"
+        },
+        "start_s": {
+          "maximum": 60.0,
+          "minimum": 0,
+          "title": "Start S",
+          "type": "number"
+        },
+        "text": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "start_s",
+        "end_s"
+      ],
+      "title": "CaptionWord",
+      "type": "object"
+    },
+    "CardSegment": {
+      "additionalProperties": false,
+      "properties": {
+        "at_s": {
+          "maximum": 60.0,
+          "minimum": 0,
+          "title": "At S",
+          "type": "number"
+        },
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "maximum": 4.0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "kind": {
+          "const": "card",
+          "title": "Kind",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 120,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "at_s",
+        "duration_s",
+        "text"
+      ],
+      "title": "CardSegment",
+      "type": "object"
+    },
+    "ClipSegment": {
+      "additionalProperties": false,
+      "properties": {
+        "at_s": {
+          "maximum": 60.0,
+          "minimum": 0,
+          "title": "At S",
+          "type": "number"
+        },
+        "credit": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Credit",
+          "type": "string"
+        },
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "maximum": 60.0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "kind": {
+          "const": "clip",
+          "title": "Kind",
+          "type": "string"
+        },
+        "orientation": {
+          "enum": [
+            "vertical",
+            "landscape"
+          ],
+          "title": "Orientation",
+          "type": "string"
+        },
+        "src": {
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$",
+          "title": "Src",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "src",
+        "at_s",
+        "duration_s",
+        "orientation",
+        "credit"
+      ],
+      "title": "ClipSegment",
+      "type": "object"
+    },
+    "Duck": {
+      "additionalProperties": false,
+      "properties": {
+        "gain": {
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Gain",
+          "type": "number"
+        },
+        "spans": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Span"
+          },
+          "maxItems": 100,
+          "title": "Spans",
+          "type": "array"
+        }
+      },
+      "required": [
+        "gain"
+      ],
+      "title": "Duck",
+      "type": "object"
+    },
+    "EndCard": {
+      "additionalProperties": false,
+      "properties": {
+        "channel": {
+          "maxLength": 60,
+          "minLength": 1,
+          "title": "Channel",
+          "type": "string"
+        },
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "maximum": 3.0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "icon": {
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$",
+          "title": "Icon",
+          "type": "string"
+        },
+        "start_s": {
+          "maximum": 60.0,
+          "minimum": 0,
+          "title": "Start S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "start_s",
+        "duration_s",
+        "channel",
+        "icon"
+      ],
+      "title": "EndCard",
+      "type": "object"
+    },
+    "Hook": {
+      "additionalProperties": false,
+      "properties": {
+        "duration_s": {
+          "maximum": 3.0,
+          "minimum": 1.0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "style": {
+          "$ref": "#/$defs/HookStyle"
+        },
+        "text": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "style",
+        "duration_s"
+      ],
+      "title": "Hook",
+      "type": "object"
+    },
+    "HookStyle": {
+      "enum": [
+        "stakes",
+        "question",
+        "quote"
+      ],
+      "title": "HookStyle",
+      "type": "string"
+    },
+    "Palette": {
+      "additionalProperties": false,
+      "properties": {
+        "accent": {
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "title": "Accent",
+          "type": "string"
+        },
+        "accent2": {
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "title": "Accent2",
+          "type": "string"
+        },
+        "ink": {
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "title": "Ink",
+          "type": "string"
+        },
+        "name": {
+          "enum": [
+            "yellow",
+            "cyan",
+            "purple"
+          ],
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "accent",
+        "accent2",
+        "ink"
+      ],
+      "title": "Palette",
+      "type": "object"
+    },
+    "Sfx": {
+      "additionalProperties": false,
+      "properties": {
+        "at_s": {
+          "maximum": 60.0,
+          "minimum": 0,
+          "title": "At S",
+          "type": "number"
+        },
+        "src": {
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$",
+          "title": "Src",
+          "type": "string"
+        },
+        "volume": {
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Volume",
+          "type": "number"
+        }
+      },
+      "required": [
+        "src",
+        "at_s",
+        "volume"
+      ],
+      "title": "Sfx",
+      "type": "object"
+    },
+    "Span": {
+      "additionalProperties": false,
+      "properties": {
+        "end_s": {
+          "maximum": 60.0,
+          "minimum": 0,
+          "title": "End S",
+          "type": "number"
+        },
+        "start_s": {
+          "maximum": 60.0,
+          "minimum": 0,
+          "title": "Start S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "start_s",
+        "end_s"
+      ],
+      "title": "Span",
+      "type": "object"
+    },
+    "Watermark": {
+      "additionalProperties": false,
+      "properties": {
+        "icon": {
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$",
+          "title": "Icon",
+          "type": "string"
+        },
+        "interval_s": {
+          "maximum": 30,
+          "minimum": 2,
+          "title": "Interval S",
+          "type": "number"
+        },
+        "opacity": {
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Opacity",
+          "type": "number"
+        },
+        "text": {
+          "maxLength": 40,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "icon",
+        "text",
+        "interval_s",
+        "opacity"
+      ],
+      "title": "Watermark",
+      "type": "object"
+    }
+  },
+  "$id": "https://clipper.local/schema/commentary.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Props of the Remotion `CommentaryShort` composition (1080x1920 @ 30 fps).",
+  "properties": {
+    "callouts": {
+      "items": {
+        "$ref": "#/$defs/Callout"
+      },
+      "maxItems": 24,
+      "title": "Callouts",
+      "type": "array"
+    },
+    "captions": {
+      "items": {
+        "$ref": "#/$defs/CaptionLine"
+      },
+      "maxItems": 600,
+      "title": "Captions",
+      "type": "array"
+    },
+    "duck": {
+      "$ref": "#/$defs/Duck"
+    },
+    "duration_s": {
+      "maximum": 60.0,
+      "minimum": 1.0,
+      "title": "Duration S",
+      "type": "number"
+    },
+    "end_card": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EndCard"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "hook": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Hook"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "narration": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Narration"
+    },
+    "palette": {
+      "$ref": "#/$defs/Palette"
+    },
+    "progress_bar": {
+      "title": "Progress Bar",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "segments": {
+      "items": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ClipSegment"
+          },
+          {
+            "$ref": "#/$defs/CardSegment"
+          }
+        ]
+      },
+      "maxItems": 24,
+      "minItems": 1,
+      "title": "Segments",
+      "type": "array"
+    },
+    "sfx": {
+      "items": {
+        "$ref": "#/$defs/Sfx"
+      },
+      "maxItems": 120,
+      "title": "Sfx",
+      "type": "array"
+    },
+    "watermark": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Watermark"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "duration_s",
+    "palette",
+    "segments",
+    "hook",
+    "captions",
+    "callouts",
+    "narration",
+    "duck",
+    "sfx",
+    "watermark",
+    "end_card",
+    "progress_bar"
+  ],
+  "title": "CommentaryProps",
+  "type": "object"
+}

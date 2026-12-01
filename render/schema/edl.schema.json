@@ -141,6 +141,41 @@
       "title": "Layout",
       "type": "string"
     },
+    "Narration": {
+      "additionalProperties": false,
+      "description": "Our narration over the clip (commentary Shorts, CLP-148). Any narration is an AI\nelement for campaign AI bans; only a cloned voice needs the platforms' AI label.",
+      "properties": {
+        "engine": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "title": "Engine",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "generic_tts",
+            "cloned_voice"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "voice": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "title": "Voice",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "engine",
+        "voice"
+      ],
+      "title": "Narration",
+      "type": "object"
+    },
     "Segment": {
       "additionalProperties": false,
       "description": "A kept range of the clip, seconds in the source.",
@@ -284,6 +319,17 @@
     "layout": {
       "$ref": "#/$defs/Layout",
       "default": "blurred_fill"
+    },
+    "narration": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Narration"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Synthetic narration (commentary Shorts, CLP-148); unused by the renderer."
     },
     "progress_bar": {
       "default": true,

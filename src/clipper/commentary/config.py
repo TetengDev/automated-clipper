@@ -57,6 +57,9 @@ TWITCH_ID_PATTERN = r"^[1-9][0-9]{0,19}$"
 EXCLUDED_PATTERN = r"^(?:[a-z0-9_]{3,25}|@[A-Za-z0-9_.-]{3,100})$"
 """An excluded streamer: a Twitch login, or a YouTube handle (as in `config.YouTubeChannel`)."""
 _TWITCH_ID = re.compile(TWITCH_ID_PATTERN.strip("^$"))
+BRAND_FILE_PATTERN = r"^[a-z0-9_]{1,64}/[A-Za-z0-9_-]{1,64}\.png$"
+"""A PNG one folder deep under the brand folder (`<folder>/<name>.png`): no `..`, no
+absolute path."""
 _RUN_AT_PATTERN = r"^([01]\d|2[0-3]):[0-5]\d$"
 _VOICE_PATTERN = r"^[a-z]{2}_[a-z]+$"
 
@@ -238,6 +241,26 @@ class Channel(BaseModel):
     exclude_streamers: list[Excluded] = Field(default_factory=list)
     """Twitch logins or YouTube handles never used, even when trending: always wins."""
     overrides: CommentaryOverrides = CommentaryOverrides()
+    display_name: str | None = Field(None, min_length=1, max_length=40)
+    """The channel's name on the end card (CLP-148a); None: the account id."""
+    watermark: bool = False
+    """Burn the moving watermark (icon + `watermark_text`) into every Short (CLP-148a)."""
+    watermark_text: str | None = Field(None, min_length=1, max_length=40)
+    """The watermark's text; None: `display_name`."""
+    icon: str | None = Field(None, pattern=BRAND_FILE_PATTERN)
+    """The channel icon, a PNG under the brand folder (`clipper.commentary.brand`);
+    None: `<account>/icon.png`."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_icon(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("icon") is None and "account" in data:
+            return {**data, "icon": f"{data['account']}/icon.png"}
+        return data
+
+    @property
+    def brand_name(self) -> str:
+        return self.display_name or self.account
 
     @model_validator(mode="after")
     def _check_inputs(self) -> Channel:
@@ -320,6 +343,29 @@ def load_commentary(path: Path, accounts: AccountsConfig) -> CommentaryConfig:
         details = "\n".join(f"  {p}" for p in problems)
         raise ConfigError(f"invalid commentary config {path}:\n{details}")
     return cfg
+
+
+BRAND_ENV = "CLIPPER_BRAND_DIR"
+
+
+def default_brand_dir() -> Path:
+    """Brand files (icons): $CLIPPER_BRAND_DIR (the worker image sets it), else the repo
+    checkout's assets/brand."""
+    env = os.environ.get(BRAND_ENV)
+    if env:
+        return Path(env)
+    return Path(__file__).resolve().parents[3] / "assets" / "brand"
+
+
+def missing_icons(commentary: CommentaryConfig, brand_dir: Path) -> list[str]:
+    """Warnings for channels whose icon is not in `brand_dir`: the rendering stage fails
+    such a channel's day (CLP-148a)."""
+    return [
+        f"channel {c.account}: icon {c.icon} is missing from {brand_dir};"
+        " every Short of this channel fails to render"
+        for c in commentary.channels
+        if c.icon is not None and not (brand_dir / c.icon).is_file()
+    ]
 
 
 def unchanneled_accounts(accounts: AccountsConfig, commentary: CommentaryConfig) -> list[str]:

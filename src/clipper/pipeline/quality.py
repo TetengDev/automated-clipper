@@ -117,7 +117,9 @@ def output_words(edl: EDL) -> list[tuple[str, float, float]]:
     ]
 
 
-def edl_reasons(edl: EDL, *, starts_on_cut: bool = False) -> list[str]:
+def edl_reasons(
+    edl: EDL, *, starts_on_cut: bool = False, speech_start_max_s: float = SPEECH_START_MAX_S
+) -> list[str]:
     """The gates that need only the EDL."""
     reasons = []
     shown = output_words(edl)
@@ -135,16 +137,16 @@ def edl_reasons(edl: EDL, *, starts_on_cut: bool = False) -> list[str]:
     ):
         reasons.append("word_crosses_join")
     # One frame of slack: a jump-cut segment start is rounded onto the frame grid.
-    limit = SPEECH_START_MAX_S + 1 / FPS + (SNAP_TOLERANCE_S if starts_on_cut else 0.0)
+    limit = speech_start_max_s + 1 / FPS + (SNAP_TOLERANCE_S if starts_on_cut else 0.0)
     if shown and shown[0][1] > limit + 1e-9:
         reasons.append("late_speech")
     return reasons
 
 
-def loudness_ok(integrated: float, true_peak: float) -> bool:
+def loudness_ok(integrated: float, true_peak: float, *, target_lufs: float = TARGET_LUFS) -> bool:
     return (
         math.isfinite(integrated)
-        and abs(integrated - TARGET_LUFS) <= LOUDNESS_TOLERANCE_LU
+        and abs(integrated - target_lufs) <= LOUDNESS_TOLERANCE_LU
         and true_peak <= MAX_TRUE_PEAK_DB
     )
 
@@ -225,9 +227,12 @@ def check_clip(
     asr: Asr,
     deadline: Deadline,
     starts_on_cut: bool = False,
+    target_lufs: float = TARGET_LUFS,
+    speech_start_max_s: float = SPEECH_START_MAX_S,
 ) -> list[str]:
     """Every gate's reasons for the rendered `video` of `edl`. A gate that errors is logged
-    and adds `gate_error` (once, at the end) instead of raising."""
+    and adds `gate_error` (once, at the end) instead of raising. Commentary Shorts pass
+    their own targets (-13 LUFS, speech within 0.3 s: CLP-148a)."""
     gates = Deadline(budget_s=min(GATES_TIMEOUT_S, deadline.remaining()))
     reasons: list[str] = []
     errored = False
@@ -242,7 +247,8 @@ def check_clip(
             errored = True
 
     def loudness() -> list[str]:
-        ok = loudness_ok(*measure_loudness(video, gates.timeout(GATES_TIMEOUT_S)))
+        measured = measure_loudness(video, gates.timeout(GATES_TIMEOUT_S))
+        ok = loudness_ok(*measured, target_lufs=target_lufs)
         return [] if ok else ["loudness"]
 
     def joins() -> list[str]:
@@ -250,7 +256,12 @@ def check_clip(
             return []
         return ["join_asr"] if join_mismatches(edl, _hear(video, language, asr, gates)) else []
 
-    gate("edl", lambda: edl_reasons(edl, starts_on_cut=starts_on_cut))
+    gate(
+        "edl",
+        lambda: edl_reasons(
+            edl, starts_on_cut=starts_on_cut, speech_start_max_s=speech_start_max_s
+        ),
+    )
     gate("loudness", loudness)
     gate("join_asr", joins)
     return [*reasons, GATE_ERROR] if errored else reasons

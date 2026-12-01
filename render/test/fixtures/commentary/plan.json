@@ -1,0 +1,843 @@
+{
+  "callouts": [
+    {
+      "duration_s": 1.3,
+      "start_s": 12.9,
+      "text": "NO MASK?!"
+    }
+  ],
+  "captions": [
+    {
+      "end_s": 0.825,
+      "speaker": "ours",
+      "start_s": 0.15,
+      "words": [
+        {
+          "end_s": 0.55,
+          "start_s": 0.15,
+          "text": "Caseoh"
+        },
+        {
+          "end_s": 0.725,
+          "start_s": 0.6,
+          "text": "has"
+        },
+        {
+          "end_s": 0.775,
+          "start_s": 0.75,
+          "text": "a"
+        }
+      ]
+    },
+    {
+      "end_s": 1.65,
+      "speaker": "ours",
+      "start_s": 0.825,
+      "words": [
+        {
+          "end_s": 1.1,
+          "start_s": 0.825,
+          "text": "brand"
+        },
+        {
+          "end_s": 1.25,
+          "start_s": 1.15,
+          "text": "new"
+        },
+        {
+          "end_s": 1.6,
+          "start_s": 1.3,
+          "text": "plan"
+        }
+      ]
+    },
+    {
+      "end_s": 3.062,
+      "speaker": "ours",
+      "start_s": 1.65,
+      "words": [
+        {
+          "end_s": 1.75,
+          "start_s": 1.65,
+          "text": "in"
+        },
+        {
+          "end_s": 2.35,
+          "start_s": 1.8,
+          "text": "GTA"
+        },
+        {
+          "end_s": 2.762,
+          "start_s": 2.425,
+          "text": "6."
+        }
+      ]
+    },
+    {
+      "end_s": 4.525,
+      "speaker": "ours",
+      "start_s": 3.6,
+      "words": [
+        {
+          "end_s": 3.85,
+          "start_s": 3.6,
+          "text": "Step"
+        },
+        {
+          "end_s": 4.125,
+          "start_s": 3.9,
+          "text": "one:"
+        },
+        {
+          "end_s": 4.475,
+          "start_s": 4.2,
+          "text": "drive"
+        }
+      ]
+    },
+    {
+      "end_s": 5.05,
+      "speaker": "ours",
+      "start_s": 4.525,
+      "words": [
+        {
+          "end_s": 4.75,
+          "start_s": 4.525,
+          "text": "straight"
+        },
+        {
+          "end_s": 4.925,
+          "start_s": 4.775,
+          "text": "into"
+        },
+        {
+          "end_s": 5.0,
+          "start_s": 4.95,
+          "text": "the"
+        }
+      ]
+    },
+    {
+      "end_s": 5.702,
+      "speaker": "ours",
+      "start_s": 5.05,
+      "words": [
+        {
+          "end_s": 5.402,
+          "start_s": 5.05,
+          "text": "bank."
+        }
+      ]
+    },
+    {
+      "end_s": 6.85,
+      "speaker": "streamer",
+      "start_s": 5.8,
+      "words": [
+        {
+          "end_s": 6.1,
+          "start_s": 5.8,
+          "text": "see"
+        },
+        {
+          "end_s": 6.45,
+          "start_s": 6.15,
+          "text": "that"
+        },
+        {
+          "end_s": 6.8,
+          "start_s": 6.5,
+          "text": "bro"
+        }
+      ]
+    },
+    {
+      "end_s": 7.2,
+      "speaker": "streamer",
+      "start_s": 6.85,
+      "words": [
+        {
+          "end_s": 7.15,
+          "start_s": 6.85,
+          "text": "no"
+        }
+      ]
+    },
+    {
+      "end_s": 7.825,
+      "speaker": "ours",
+      "start_s": 7.2,
+      "words": [
+        {
+          "end_s": 7.3,
+          "start_s": 7.2,
+          "text": "No"
+        },
+        {
+          "end_s": 7.6,
+          "start_s": 7.35,
+          "text": "mask,"
+        },
+        {
+          "end_s": 7.775,
+          "start_s": 7.65,
+          "text": "no"
+        }
+      ]
+    },
+    {
+      "end_s": 8.55,
+      "speaker": "ours",
+      "start_s": 7.825,
+      "words": [
+        {
+          "end_s": 8.025,
+          "start_s": 7.825,
+          "text": "crew,"
+        },
+        {
+          "end_s": 8.175,
+          "start_s": 8.075,
+          "text": "no"
+        },
+        {
+          "end_s": 8.5,
+          "start_s": 8.225,
+          "text": "getaway"
+        }
+      ]
+    },
+    {
+      "end_s": 9.216,
+      "speaker": "ours",
+      "start_s": 8.55,
+      "words": [
+        {
+          "end_s": 8.916,
+          "start_s": 8.55,
+          "text": "car."
+        }
+      ]
+    },
+    {
+      "end_s": 10.35,
+      "speaker": "streamer",
+      "start_s": 9.3,
+      "words": [
+        {
+          "end_s": 9.6,
+          "start_s": 9.3,
+          "text": "no"
+        },
+        {
+          "end_s": 9.95,
+          "start_s": 9.65,
+          "text": "way"
+        },
+        {
+          "end_s": 10.3,
+          "start_s": 10.0,
+          "text": "did"
+        }
+      ]
+    },
+    {
+      "end_s": 10.8,
+      "speaker": "streamer",
+      "start_s": 10.35,
+      "words": [
+        {
+          "end_s": 10.65,
+          "start_s": 10.35,
+          "text": "you"
+        }
+      ]
+    },
+    {
+      "end_s": 11.86,
+      "speaker": "ours",
+      "start_s": 10.8,
+      "words": [
+        {
+          "end_s": 11.2,
+          "start_s": 10.8,
+          "text": "Honestly,"
+        },
+        {
+          "end_s": 11.31,
+          "start_s": 11.26,
+          "text": "the"
+        },
+        {
+          "end_s": 11.81,
+          "start_s": 11.36,
+          "text": "confidence"
+        }
+      ]
+    },
+    {
+      "end_s": 12.869,
+      "speaker": "ours",
+      "start_s": 11.86,
+      "words": [
+        {
+          "end_s": 11.96,
+          "start_s": 11.86,
+          "text": "is"
+        },
+        {
+          "end_s": 12.569,
+          "start_s": 12.035,
+          "text": "unmatched."
+        }
+      ]
+    },
+    {
+      "end_s": 14.2,
+      "speaker": "streamer",
+      "start_s": 13.15,
+      "words": [
+        {
+          "end_s": 13.45,
+          "start_s": 13.15,
+          "text": "see"
+        },
+        {
+          "end_s": 13.8,
+          "start_s": 13.5,
+          "text": "that"
+        },
+        {
+          "end_s": 14.0,
+          "start_s": 13.85,
+          "text": "bro"
+        }
+      ]
+    },
+    {
+      "end_s": 14.925,
+      "speaker": "ours",
+      "start_s": 14.2,
+      "words": [
+        {
+          "end_s": 14.45,
+          "start_s": 14.2,
+          "text": "Watch"
+        },
+        {
+          "end_s": 14.525,
+          "start_s": 14.475,
+          "text": "the"
+        },
+        {
+          "end_s": 14.875,
+          "start_s": 14.575,
+          "text": "cops"
+        }
+      ]
+    },
+    {
+      "end_s": 15.35,
+      "speaker": "ours",
+      "start_s": 14.925,
+      "words": [
+        {
+          "end_s": 15.05,
+          "start_s": 14.925,
+          "text": "show"
+        },
+        {
+          "end_s": 15.175,
+          "start_s": 15.075,
+          "text": "up"
+        },
+        {
+          "end_s": 15.3,
+          "start_s": 15.2,
+          "text": "in"
+        }
+      ]
+    },
+    {
+      "end_s": 16.152,
+      "speaker": "ours",
+      "start_s": 15.35,
+      "words": [
+        {
+          "end_s": 15.852,
+          "start_s": 15.35,
+          "text": "seconds."
+        }
+      ]
+    },
+    {
+      "end_s": 17.25,
+      "speaker": "streamer",
+      "start_s": 16.2,
+      "words": [
+        {
+          "end_s": 16.5,
+          "start_s": 16.2,
+          "text": "did"
+        },
+        {
+          "end_s": 16.85,
+          "start_s": 16.55,
+          "text": "you"
+        },
+        {
+          "end_s": 17.2,
+          "start_s": 16.9,
+          "text": "see"
+        }
+      ]
+    },
+    {
+      "end_s": 17.8,
+      "speaker": "streamer",
+      "start_s": 17.25,
+      "words": [
+        {
+          "end_s": 17.55,
+          "start_s": 17.25,
+          "text": "that"
+        }
+      ]
+    },
+    {
+      "end_s": 18.475,
+      "speaker": "ours",
+      "start_s": 17.8,
+      "words": [
+        {
+          "end_s": 17.875,
+          "start_s": 17.8,
+          "text": "He"
+        },
+        {
+          "end_s": 18.15,
+          "start_s": 17.925,
+          "text": "still"
+        },
+        {
+          "end_s": 18.425,
+          "start_s": 18.2,
+          "text": "thinks"
+        }
+      ]
+    },
+    {
+      "end_s": 19.05,
+      "speaker": "ours",
+      "start_s": 18.475,
+      "words": [
+        {
+          "end_s": 18.625,
+          "start_s": 18.475,
+          "text": "this"
+        },
+        {
+          "end_s": 18.75,
+          "start_s": 18.675,
+          "text": "is"
+        },
+        {
+          "end_s": 19.0,
+          "start_s": 18.8,
+          "text": "going"
+        }
+      ]
+    },
+    {
+      "end_s": 19.816,
+      "speaker": "ours",
+      "start_s": 19.05,
+      "words": [
+        {
+          "end_s": 19.125,
+          "start_s": 19.05,
+          "text": "to"
+        },
+        {
+          "end_s": 19.516,
+          "start_s": 19.175,
+          "text": "work."
+        }
+      ]
+    },
+    {
+      "end_s": 21.1,
+      "speaker": "streamer",
+      "start_s": 20.05,
+      "words": [
+        {
+          "end_s": 20.35,
+          "start_s": 20.05,
+          "text": "bro"
+        },
+        {
+          "end_s": 20.7,
+          "start_s": 20.4,
+          "text": "no"
+        },
+        {
+          "end_s": 21.05,
+          "start_s": 20.75,
+          "text": "way"
+        }
+      ]
+    },
+    {
+      "end_s": 21.4,
+      "speaker": "streamer",
+      "start_s": 21.1,
+      "words": [
+        {
+          "end_s": 21.4,
+          "start_s": 21.1,
+          "text": "did"
+        }
+      ]
+    },
+    {
+      "end_s": 22.2,
+      "speaker": "ours",
+      "start_s": 21.4,
+      "words": [
+        {
+          "end_s": 21.625,
+          "start_s": 21.4,
+          "text": "Vice"
+        },
+        {
+          "end_s": 21.975,
+          "start_s": 21.675,
+          "text": "City"
+        },
+        {
+          "end_s": 22.15,
+          "start_s": 22.025,
+          "text": "has"
+        }
+      ]
+    },
+    {
+      "end_s": 22.75,
+      "speaker": "ours",
+      "start_s": 22.2,
+      "words": [
+        {
+          "end_s": 22.425,
+          "start_s": 22.2,
+          "text": "never"
+        },
+        {
+          "end_s": 22.65,
+          "start_s": 22.475,
+          "text": "seen"
+        },
+        {
+          "end_s": 22.7,
+          "start_s": 22.675,
+          "text": "a"
+        }
+      ]
+    },
+    {
+      "end_s": 23.8,
+      "speaker": "ours",
+      "start_s": 22.75,
+      "words": [
+        {
+          "end_s": 23.0,
+          "start_s": 22.75,
+          "text": "heist"
+        },
+        {
+          "end_s": 23.175,
+          "start_s": 23.025,
+          "text": "like"
+        },
+        {
+          "end_s": 23.5,
+          "start_s": 23.225,
+          "text": "this."
+        }
+      ]
+    },
+    {
+      "end_s": 25.2,
+      "speaker": "streamer",
+      "start_s": 23.9,
+      "words": [
+        {
+          "end_s": 24.2,
+          "start_s": 23.9,
+          "text": "you"
+        },
+        {
+          "end_s": 24.55,
+          "start_s": 24.25,
+          "text": "see"
+        },
+        {
+          "end_s": 24.9,
+          "start_s": 24.6,
+          "text": "that"
+        }
+      ]
+    },
+    {
+      "end_s": 25.8,
+      "speaker": "ours",
+      "start_s": 25.2,
+      "words": [
+        {
+          "end_s": 25.25,
+          "start_s": 25.2,
+          "text": "The"
+        },
+        {
+          "end_s": 25.475,
+          "start_s": 25.3,
+          "text": "whole"
+        },
+        {
+          "end_s": 25.775,
+          "start_s": 25.525,
+          "text": "plan"
+        }
+      ]
+    },
+    {
+      "end_s": 26.6,
+      "speaker": "ours",
+      "start_s": 25.8,
+      "words": [
+        {
+          "end_s": 25.9,
+          "start_s": 25.8,
+          "text": "is"
+        },
+        {
+          "end_s": 26.225,
+          "start_s": 25.95,
+          "text": "falling"
+        },
+        {
+          "end_s": 26.55,
+          "start_s": 26.25,
+          "text": "apart"
+        }
+      ]
+    },
+    {
+      "end_s": 27.412,
+      "speaker": "ours",
+      "start_s": 26.6,
+      "words": [
+        {
+          "end_s": 26.775,
+          "start_s": 26.6,
+          "text": "right"
+        },
+        {
+          "end_s": 27.112,
+          "start_s": 26.8,
+          "text": "now."
+        }
+      ]
+    },
+    {
+      "end_s": 28.0,
+      "speaker": "streamer",
+      "start_s": 27.75,
+      "words": [
+        {
+          "end_s": 28.0,
+          "start_s": 27.75,
+          "text": "no"
+        }
+      ]
+    }
+  ],
+  "duck": {
+    "gain": 0.2512,
+    "spans": [
+      {
+        "end_s": 2.7623,
+        "start_s": 0.15
+      },
+      {
+        "end_s": 5.4017,
+        "start_s": 3.6
+      },
+      {
+        "end_s": 8.9163,
+        "start_s": 7.2
+      },
+      {
+        "end_s": 12.569,
+        "start_s": 10.8
+      },
+      {
+        "end_s": 15.8523,
+        "start_s": 14.2
+      },
+      {
+        "end_s": 19.5163,
+        "start_s": 17.8
+      },
+      {
+        "end_s": 23.5003,
+        "start_s": 21.4
+      },
+      {
+        "end_s": 27.112,
+        "start_s": 25.2
+      },
+      {
+        "end_s": 28.0,
+        "start_s": 26.5
+      }
+    ]
+  },
+  "duration_s": 28.0,
+  "end_card": {
+    "channel": "Random Gaming",
+    "duration_s": 1.5,
+    "icon": "brand/icon.png",
+    "start_s": 26.5
+  },
+  "hook": {
+    "duration_s": 2.0,
+    "style": "stakes",
+    "text": "He walked into the bank with no plan"
+  },
+  "narration": "narration.wav",
+  "palette": {
+    "accent": "#FFD400",
+    "accent2": "#00E5FF",
+    "ink": "#0B0716",
+    "name": "yellow"
+  },
+  "progress_bar": true,
+  "schema_version": 1,
+  "segments": [
+    {
+      "at_s": 0.0,
+      "credit": "Clip: twitch.tv/caseoh_",
+      "duration_s": 14.0,
+      "kind": "clip",
+      "orientation": "vertical",
+      "src": "clips/0.mp4"
+    },
+    {
+      "at_s": 14.0,
+      "duration_s": 2.0,
+      "kind": "card",
+      "text": "MEANWHILE..."
+    },
+    {
+      "at_s": 16.0,
+      "credit": "Clip: twitch.tv/ishowspeed",
+      "duration_s": 12.0,
+      "kind": "clip",
+      "orientation": "vertical",
+      "src": "clips/1.mp4"
+    }
+  ],
+  "sfx": [
+    {
+      "at_s": 0.15,
+      "src": "sfx/click.wav",
+      "volume": 0.2477
+    },
+    {
+      "at_s": 1.65,
+      "src": "sfx/click.wav",
+      "volume": 0.2477
+    },
+    {
+      "at_s": 3.6,
+      "src": "sfx/click.wav",
+      "volume": 0.2477
+    },
+    {
+      "at_s": 5.05,
+      "src": "sfx/click.wav",
+      "volume": 0.2477
+    },
+    {
+      "at_s": 7.2,
+      "src": "sfx/click.wav",
+      "volume": 0.2477
+    },
+    {
+      "at_s": 8.55,
+      "src": "sfx/click.wav",
+      "volume": 0.2477
+    },
+    {
+      "at_s": 10.8,
+      "src": "sfx/click.wav",
+      "volume": 0.2477
+    },
+    {
+      "at_s": 12.9,
+      "src": "sfx/pop.wav",
+      "volume": 0.45
+    },
+    {
+      "at_s": 13.9,
+      "src": "sfx/whoosh.wav",
+      "volume": 0.4
+    },
+    {
+      "at_s": 14.2,
+      "src": "sfx/pop.wav",
+      "volume": 0.3185
+    },
+    {
+      "at_s": 15.9,
+      "src": "sfx/whoosh.wav",
+      "volume": 0.4
+    },
+    {
+      "at_s": 19.05,
+      "src": "sfx/click.wav",
+      "volume": 0.2477
+    },
+    {
+      "at_s": 21.4,
+      "src": "sfx/click.wav",
+      "volume": 0.2477
+    },
+    {
+      "at_s": 22.75,
+      "src": "sfx/click.wav",
+      "volume": 0.2477
+    },
+    {
+      "at_s": 25.2,
+      "src": "sfx/click.wav",
+      "volume": 0.2477
+    },
+    {
+      "at_s": 25.8,
+      "src": "sfx/click.wav",
+      "volume": 0.2477
+    },
+    {
+      "at_s": 26.5,
+      "src": "sfx/ding.wav",
+      "volume": 0.2831
+    }
+  ],
+  "watermark": {
+    "icon": "brand/icon.png",
+    "interval_s": 8.0,
+    "opacity": 0.6,
+    "text": "@RandomGaming-f3w"
+  }
+}

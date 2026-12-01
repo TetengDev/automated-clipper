@@ -19,6 +19,7 @@ midnight; a source longer than the whole cap is skipped).
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
@@ -92,6 +93,34 @@ class Deadline:
         if left <= 1.0:
             raise StageTimeout(f"stage exceeded its {self.budget_s / 60:.0f} min budget")
         return min(wanted_s, left)
+
+
+SLOTS_DIR = ".render_slots"
+"""Under the media root: one lock file per render slot (`max_concurrent_renders`), shared
+by every stage that renders (clips, commentary Shorts)."""
+SLOT_RETRY = timedelta(minutes=1)
+
+
+@contextmanager
+def render_slot(media_root: Path, slots: int) -> Iterator[bool]:
+    """Hold the first free of `slots` slot files (an exclusive flock) while the block runs;
+    yields False when every slot is taken."""
+    slot_dir = media_root / SLOTS_DIR
+    slot_dir.mkdir(exist_ok=True)
+    for index in range(slots):
+        # Render children never inherit the fd (Popen's close_fds), so the lock dies with us.
+        fd = os.open(slot_dir / str(index), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            continue
+        try:
+            yield True
+        finally:
+            os.close(fd)  # releases the lock
+        return
+    yield False
 
 
 def strip_control(text: str) -> str:

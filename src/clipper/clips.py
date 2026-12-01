@@ -73,8 +73,11 @@ REVIEWABLE = (ClipStatus.PENDING_REVIEW, ClipStatus.NEEDS_ATTENTION)
 GATE_REASON_LABELS: dict[str, str] = {
     "caption_mismatch": "A word in the clip never shows as a caption",
     "word_crosses_join": "A word is cut at a jump-cut join",
-    "late_speech": "Speech starts more than 0.25 s in",
-    "loudness": "Loudness is off target (-14 LUFS ±1, true peak at most -1 dBTP)",
+    "late_speech": "Speech starts more than 0.25 s in (0.3 s for a commentary Short)",
+    "loudness": (
+        "Loudness is off target (-14 LUFS ±1; -13 LUFS ±1 for a commentary Short;"
+        " true peak at most -1 dBTP)"
+    ),
     "join_asr": "Speech around a jump-cut join does not match the transcript",
     "gate_error": "A quality check could not run (details in the server log)",
 }

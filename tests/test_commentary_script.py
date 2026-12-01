@@ -1614,7 +1614,9 @@ def test_a_game_without_a_twitch_id_fails_before_any_call(conn, media, day):
 def test_scripting_waits_while_voicing_or_rendering_is_a_placeholder(
     conn, media, day, monkeypatch, missing
 ):
-    monkeypatch.setattr(commentary, "NOT_BUILT", {missing: REAL_NOT_BUILT[missing]})
+    # RENDERING shipped with CLP-148a: a literal keeps the guard's rendering case tested.
+    placeholder = REAL_NOT_BUILT.get(missing, (missing.value, "CLP-148"))
+    monkeypatch.setattr(commentary, "NOT_BUILT", {missing: placeholder})
     fake = FakeCli()
     alerts: list[str] = []
     with pytest.raises(SkipJob) as exc:

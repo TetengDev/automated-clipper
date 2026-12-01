@@ -186,6 +186,7 @@ class Worker:
             for row, reason in gave_up:  # read raw: the row may not decode into a Job
                 where = f"{row['platform']}_{row['item_id']}, {row['creator']}"
                 self._alert(row["id"], where, row["status"], redact(reason))
+                self._free_given_up(row)
             if job is None:
                 return False
             self._run_stage(job)
@@ -197,6 +198,20 @@ class Worker:
                     release_claim(self.conn, job, self.worker_id, self.clock())
             raise
         return True
+
+    def _free_given_up(self, row: sqlite3.Row) -> None:
+        """Run the `on_give_up` hook of the stage a job given up at claim was in."""
+        try:
+            job = Job.from_row(row)
+            stage = self._stages_for(job).get(job.status)
+            if stage is not None and stage.on_give_up is not None:
+                stage.on_give_up(self.conn, self.media_root / job.ref.key, job.id)
+        except Exception as exc:
+            logger.error(
+                "job %s given up: could not free what its stage holds: %s",
+                row["id"],
+                redact(f"{type(exc).__name__}: {exc}"),
+            )
 
     def _run_stage(self, job: Job) -> None:
         stage = self._stages_for(job)[job.status]

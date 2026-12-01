@@ -190,6 +190,20 @@ class CropKey(_Strict):
     x_center: float = Field(ge=0, le=1, description="Crop centre, share of the source width.")
 
 
+NarrationKind = Literal["generic_tts", "cloned_voice"]
+"""`generic_tts`: a stock synthetic voice that imitates no real person (no platform AI label,
+spec "AI disclosure flag"); `cloned_voice`: a cloned real voice, which always needs it."""
+
+
+class Narration(_Strict):
+    """Our narration over the clip (commentary Shorts, CLP-148). Any narration is an AI
+    element for campaign AI bans; only a cloned voice needs the platforms' AI label."""
+
+    kind: NarrationKind
+    engine: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
+    voice: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
+
+
 class EDL(_Strict):
     """Composition props for the Remotion `Clip` composition (1080x1920 @ 30 fps)."""
 
@@ -210,6 +224,11 @@ class EDL(_Strict):
         Annotated[tuple[Segment, ...], Field(min_length=1, max_length=MAX_SEGMENTS)] | None
     ) = None
     cuts: tuple[Cut, ...] = Field(default=(), max_length=MAX_CUTS)
+    narration: Narration | None = Field(
+        None,
+        description="Synthetic narration (commentary Shorts, CLP-148); unused by the renderer.",
+        json_schema_extra=_no_schema_default,
+    )
 
     @model_validator(mode="after")
     def _check(self) -> EDL:
@@ -265,6 +284,8 @@ class EDL(_Strict):
         """JSON-ready composition props (defaults included, so TS never guesses). An unset
         `ai_generated` flag is left out, so props without AI elements are unchanged."""
         props = self.model_dump(mode="json")
+        if props["narration"] is None:  # clip props without narration stay unchanged
+            del props["narration"]
         for element in [props["hook"], *(props["segments"] or ())]:
             if element is not None and not element["ai_generated"]:
                 del element["ai_generated"]
@@ -272,10 +293,20 @@ class EDL(_Strict):
 
 
 def has_ai_elements(edl: EDL) -> bool:
-    """Whether the clip has an AI-generated element (a synthetic hook voice or generated
-    footage): the platforms' AI disclosure flags must then be set (CLP-96)."""
+    """Whether the clip has any AI-generated element: a synthetic hook voice, generated
+    footage, or narration of any kind. Campaign AI bans read this (CLP-96, CLP-148), so a
+    narrated Short never passes one. For the platforms' AI label see `requires_ai_label`."""
+    return requires_ai_label(edl) or edl.narration is not None
+
+
+def requires_ai_label(edl: EDL) -> bool:
+    """Whether the platforms' AI disclosure flags must be set (CLP-96, CLP-121, CLP-148): a
+    synthetic hook voice, generated footage, or a cloned real voice. Generic TTS narration
+    that imitates no real person needs no label (spec, "AI disclosure flag"). Nothing
+    clears a flag this returns True for."""
     hook = edl.hook is not None and edl.hook.ai_generated
-    return hook or any(s.ai_generated for s in edl.segments or ())
+    cloned = edl.narration is not None and edl.narration.kind == "cloned_voice"
+    return hook or cloned or any(s.ai_generated for s in edl.segments or ())
 
 
 def parse_edl(data: str | bytes | dict[str, Any]) -> EDL:

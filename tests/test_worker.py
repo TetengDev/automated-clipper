@@ -721,6 +721,52 @@ def test_job_given_up_at_claim_alerts(make_worker: MakeWorker, db: Path) -> None
     ]
 
 
+def test_a_job_given_up_at_claim_lets_its_stage_free_what_it_holds(
+    make_worker: MakeWorker, db: Path, tmp_path: Path
+) -> None:
+    """The stage never runs again for a job given up at claim (its workers died
+    mid-stage, e.g. killed on the last attempt), so its `on_give_up` hook frees what the
+    stage holds (CLP-148a: the day's commentary candidates)."""
+    freed: list[tuple[Path, int]] = []
+    worker = make_worker()
+    worker.commentary_stages = {
+        JobStatus.RENDERING: StageDef(
+            lambda job, ctx: None,
+            on_give_up=lambda conn, media, job_id: freed.append((media, job_id)),
+        )
+    }
+    worker.alert = lambda message: None
+    with closing(connect(db)) as conn:
+        job, _ = enqueue(conn, DAY, T0, creator="random_gaming_yt")
+        conn.execute("UPDATE jobs SET status = 'rendering', attempts = 5 WHERE id = ?", (job.id,))
+
+    assert not worker.run_once()
+
+    assert _status(db, job.id) is JobStatus.FAILED
+    assert freed == [(tmp_path / "media" / DAY.key, job.id)]
+
+
+def test_a_give_up_hook_that_fails_is_logged_not_raised(
+    make_worker: MakeWorker, db: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(conn: sqlite3.Connection, media: Path, job_id: int) -> None:
+        raise RuntimeError("disk gone")
+
+    worker = make_worker()
+    worker.commentary_stages = {
+        JobStatus.RENDERING: StageDef(lambda job, ctx: None, on_give_up=broken)
+    }
+    worker.alert = lambda message: None
+    with closing(connect(db)) as conn:
+        job, _ = enqueue(conn, DAY, T0, creator="random_gaming_yt")
+        conn.execute("UPDATE jobs SET status = 'rendering', attempts = 5 WHERE id = ?", (job.id,))
+
+    assert not worker.run_once()
+
+    assert _status(db, job.id) is JobStatus.FAILED
+    assert "could not free what its stage holds" in caplog.text
+
+
 def test_alert_that_cannot_be_sent_is_logged(
     make_worker: MakeWorker, db: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

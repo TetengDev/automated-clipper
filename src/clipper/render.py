@@ -61,6 +61,13 @@ FFMPEG_INPUT_GUARD = (
     "-format_whitelist",
     "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm",
 )
+# The commentary finalize also reads the limited mix back from a WAV file.
+FFMPEG_WAV_INPUT_GUARD = (
+    "-protocol_whitelist",
+    "file",
+    "-format_whitelist",
+    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,wav",
+)
 # Variables passed through to children (besides PATH/HOME/TMPDIR/locale set explicitly).
 _PASSTHROUGH_ENV = ("PATH", "HOME")
 TARGET_LUFS = -14.0
@@ -80,6 +87,28 @@ JOIN_FADE_S = 0.025
 JOINS_PER_FILTER = 40
 """ffmpeg's expression evaluator fails on one product of ~98 terms: one volume filter per
 40 joins."""
+COMMENTARY_COMPOSITION_ID = "CommentaryShort"
+COMMENTARY_REMOTION_FLAGS = ("--offthreadvideo-cache-size-in-bytes=1073741824",)
+"""Commentary renders only (render spike): several clips plus the narration overflow
+Remotion's default frame cache, and evicting it re-extracts frames (slow, flaky)."""
+COMMENTARY_TARGET_LUFS = -13.0
+COMMENTARY_MAX_TRUE_PEAK = -1.0
+COMMENTARY_LOUDNORM_TP = -1.8
+LIMITER_START_DB = -2.6
+LIMITER_MARGIN_DB = 0.2
+FINALIZE_ATTEMPTS = 3
+GAIN_ITERATIONS = 4
+GAIN_TOLERANCE_LU = 0.1
+DEFAULT_FINALIZE_BUDGET_S = 600.0
+PRECUT_PAD_S = 0.25
+"""Commentary pre-cuts run this far past the segment, so the last frame never reads past
+the end of the file."""
+_VALIDATION_MARKERS = (
+    "EdlValidationError: invalid clip props:",
+    "CommentaryValidationError: invalid commentary props:",
+)
+_EBUR128_I = re.compile(r"I:\s+(-?(?:[\d.]+|inf)) LUFS")
+_EBUR128_PEAK = re.compile(r"Peak:\s+(-?(?:[\d.]+|inf)) dBFS")
 _LOUDNORM_JSON = re.compile(r"\{[^{}]*\"input_i\"[^{}]*\}", re.DOTALL)
 _BASENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 
@@ -372,6 +401,8 @@ def remotion_argv(
     public_dir: Path,
     concurrency: int | None,
     timeout_s: float,
+    composition: str = COMPOSITION_ID,
+    extra_flags: Sequence[str] = (),
 ) -> list[str]:
     # Invoke the CLI script with node directly (no npx/sh layers between us and the
     # process group we may have to kill).
@@ -380,7 +411,7 @@ def remotion_argv(
         str(cli),
         "render",
         entry,
-        COMPOSITION_ID,
+        composition,
         str(output),
         f"--props={props_file}",
         f"--public-dir={public_dir}",
@@ -396,6 +427,7 @@ def remotion_argv(
     ]
     if concurrency is not None:
         argv.append(f"--concurrency={concurrency}")
+    argv.extend(extra_flags)
     return argv
 
 
@@ -545,6 +577,43 @@ def _prepare_work_dir(work_dir: Path) -> None:
         raise RenderError(f"cannot prepare work dir {work_dir}: {exc}") from exc
 
 
+def _remotion(
+    runner: Runner,
+    argv: Sequence[str],
+    *,
+    timeout_s: float,
+    env: Mapping[str, str],
+    cwd: Path,
+) -> None:
+    """Run the Remotion render. Props the composition rejects are an InvalidClipError:
+    validate.ts throws EdlValidationError("invalid clip props: <errors>") and
+    commentary/validate.ts CommentaryValidationError("invalid commentary props: <errors>"),
+    each on one line."""
+    try:
+        _run(runner, argv, step="remotion render", timeout_s=timeout_s, env=env, cwd=cwd)
+    except RenderError as exc:
+        for marker in _VALIDATION_MARKERS:
+            line = next((ln for ln in exc.stderr_tail.splitlines() if marker in ln), None)
+            if line is not None:
+                detail = line.split(marker, 1)[1].strip()[:500]
+                raise InvalidClipError(
+                    f"Remotion rejected the clip props: {detail}", exc.stderr_tail
+                ) from exc
+        raise
+
+
+def _render_entry(render_dir: Path | None) -> tuple[Path, str, Path]:
+    """(render dir, entry point, Remotion CLI); RenderError if the package is missing."""
+    render_dir = (render_dir or default_render_dir()).resolve()
+    entry = "src/index.ts"
+    if not (render_dir / entry).is_file():
+        raise RenderError(f"Remotion entry point not found: {render_dir / entry}")
+    cli = render_dir / REMOTION_CLI
+    if not cli.is_file():
+        raise RenderError(f"Remotion CLI not found: {cli} (run `npm ci` in {render_dir})")
+    return render_dir, entry, cli
+
+
 def render_clip(
     edl: EDL | dict[str, Any],
     media_root: Path,
@@ -597,13 +666,7 @@ def stage_clip(
         except ValidationError as exc:
             raise InvalidClipError(f"invalid EDL: {exc}") from exc
     source = resolve_source(edl, media_root)
-    render_dir = (render_dir or default_render_dir()).resolve()
-    entry = "src/index.ts"
-    if not (render_dir / entry).is_file():
-        raise RenderError(f"Remotion entry point not found: {render_dir / entry}")
-    cli = render_dir / REMOTION_CLI
-    if not cli.is_file():
-        raise RenderError(f"Remotion CLI not found: {cli} (run `npm ci` in {render_dir})")
+    render_dir, entry, cli = _render_entry(render_dir)
 
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -634,34 +697,22 @@ def stage_clip(
                 env=env,
             )
             _write_json(props_file, segment_props(edl))
-            try:
-                _run(
-                    runner,
-                    remotion_argv(
-                        node=node,
-                        cli=cli,
-                        entry=entry,
-                        output=raw_video,
-                        props_file=props_file,
-                        public_dir=work_dir / "public",
-                        concurrency=concurrency,
-                        timeout_s=timeout_s,
-                    ),
-                    step="remotion render",
+            _remotion(
+                runner,
+                remotion_argv(
+                    node=node,
+                    cli=cli,
+                    entry=entry,
+                    output=raw_video,
+                    props_file=props_file,
+                    public_dir=work_dir / "public",
+                    concurrency=concurrency,
                     timeout_s=timeout_s,
-                    env=env,
-                    cwd=render_dir,
-                )
-            except RenderError as exc:
-                # validate.ts throws EdlValidationError("invalid clip props: <errors>"), one line.
-                marker = "EdlValidationError: invalid clip props:"
-                line = next((ln for ln in exc.stderr_tail.splitlines() if marker in ln), None)
-                if line is None:
-                    raise
-                detail = line.split(marker, 1)[1].strip()[:500]
-                raise InvalidClipError(
-                    f"Remotion rejected the clip props: {detail}", exc.stderr_tail
-                ) from exc
+                ),
+                timeout_s=timeout_s,
+                env=env,
+                cwd=render_dir,
+            )
             remotion_seconds = time.monotonic() - started  # includes the pre-cut
 
             measure = _run(
@@ -738,6 +789,324 @@ def stage_clip(
                 thumbnail_path=thumb,
                 sidecar_path=sidecar,
                 duration_s=edl.duration_s,
+                render_seconds=render_seconds,
+            ),
+            video=staged_video,
+            work_dir=work_dir,
+            # Sidecar last: it implies a complete set.
+            moves=((staged_thumb, thumb), (staged_video, video), (staged_sidecar, sidecar)),
+        )
+
+
+# --- commentary Shorts (CLP-148a) -------------------------------------------------------------
+
+
+def parse_ebur128(stderr: str) -> tuple[float, float]:
+    """(integrated LUFS, true peak dBFS) from ffmpeg's `ebur128=peak=true` summary."""
+    text = stderr or ""
+    summary = text[text.rfind("Summary:") :]
+    i, peak = _EBUR128_I.search(summary), _EBUR128_PEAK.search(summary)
+    if i is None or peak is None:
+        raise RenderError("could not parse the ebur128 summary", _tail(stderr))
+    return float(i.group(1)), float(peak.group(1))
+
+
+def _commentary_loudnorm(measured: Mapping[str, float] | None = None) -> str:
+    spec = f"loudnorm=I={COMMENTARY_TARGET_LUFS:g}:TP={COMMENTARY_LOUDNORM_TP:g}:LRA={TARGET_LRA:g}"
+    if measured is None:
+        return spec + ":print_format=json"
+    return (
+        spec + f":measured_I={measured['input_i']:.2f}"
+        f":measured_TP={measured['input_tp']:.2f}"
+        f":measured_LRA={measured['input_lra']:.2f}"
+        f":measured_thresh={measured['input_thresh']:.2f}"
+        f":offset={measured['target_offset']:.2f}"
+        ":linear=true:print_format=summary"
+    )
+
+
+def commentary_measure_argv(ffmpeg: str, src: Path) -> list[str]:
+    return [
+        ffmpeg, "-hide_banner", "-nostats", *FFMPEG_WAV_INPUT_GUARD, "-i", str(src),
+        "-vn", "-af", _commentary_loudnorm(), "-f", "null", "-",
+    ]  # fmt: skip
+
+
+def limiter_argv(ffmpeg: str, src: Path, dst: Path, gain_db: float, limit_lin: float) -> list[str]:
+    """Gain, then a 4x-oversampled (192 kHz) brickwall limiter, so the true peak stays below
+    the ceiling between samples too (studio finalize_v5 chain, render spike)."""
+    return [
+        ffmpeg, "-hide_banner", "-nostats", "-y", *FFMPEG_WAV_INPUT_GUARD, "-i", str(src),
+        "-vn", "-af",
+        f"aresample=192000,volume={gain_db:.2f}dB,"
+        f"alimiter=limit={limit_lin:.4f}:attack=1:release=60:level=false,aresample=48000",
+        "-c:a", "pcm_f32le", "-f", "wav", str(dst),
+    ]  # fmt: skip
+
+
+def commentary_mux_argv(
+    ffmpeg: str, video: Path, audio: Path | None, dst: Path, measured: Mapping[str, float] | None
+) -> list[str]:
+    """Copy the video and take the audio from `audio` (the limited mix; None: the video's
+    own, left as is) through a linear loudnorm pass. AAC uses the fast coder: the default
+    twoloop coder of the image's ffmpeg 5.1 overshoots ~1.8 dB in the first 100 ms (render
+    spike). moov goes first."""
+    argv = [ffmpeg, "-hide_banner", "-nostats", "-y", *FFMPEG_WAV_INPUT_GUARD, "-i", str(video)]
+    if audio is not None:
+        argv += [*FFMPEG_WAV_INPUT_GUARD, "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0"]
+    else:
+        argv += ["-map", "0:v:0", "-map", "0:a:0"]
+    argv += ["-c:v", "copy"]
+    if measured is not None:
+        argv += ["-af", _commentary_loudnorm(measured)]
+    argv += ["-c:a", "aac", "-aac_coder", "fast", "-b:a", AUDIO_BITRATE, "-ar", AUDIO_SAMPLE_RATE]
+    argv += ["-movflags", "+faststart", "-f", "mp4", str(dst)]
+    return argv
+
+
+def ebur128_argv(ffmpeg: str, src: Path) -> list[str]:
+    return [
+        ffmpeg, "-hide_banner", "-nostats", *FFMPEG_WAV_INPUT_GUARD, "-i", str(src),
+        "-vn", "-af", "ebur128=peak=true", "-f", "null", "-",
+    ]  # fmt: skip
+
+
+def finalize_commentary(
+    runner: Runner,
+    ffmpeg: str,
+    raw: Path,
+    dst: Path,
+    work_dir: Path,
+    *,
+    env: Mapping[str, str],
+    timeout_s: float = DEFAULT_FFMPEG_TIMEOUT_S,
+    budget_s: float = DEFAULT_FINALIZE_BUDGET_S,
+) -> dict[str, Any]:
+    """Master a commentary Short to -13 LUFS with the true peak at most -1 dBTP (render
+    spike `render_run.py`, owner pick 2026-11-29).
+
+    Gain plus an oversampled limiter at -2.6 dB, iterated until the limited mix sits within
+    0.1 LU of -13 LUFS. A measured, linear loudnorm pass muxes it in as AAC. ebur128 reads
+    the encoded file; if the AAC still overshoots -1 dBTP, the ceiling drops by the
+    overshoot plus 0.2 dB and the chain runs again (at most 3 tries). A file that still
+    overshoots is returned as is: the quality gate flags it. Silence is left alone. Every
+    step shares one budget. Returns the measurements for the sidecar.
+    """
+    deadline = time.monotonic() + budget_s
+
+    def ff(argv: list[str], step: str) -> str:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise RenderError(f"finalize budget of {budget_s:g}s spent before {step}")
+        return _run(runner, argv, step=step, timeout_s=min(timeout_s, left), env=env).stderr
+
+    measured = parse_loudnorm(ff(commentary_measure_argv(ffmpeg, raw), "loudnorm measure"))
+    if not math.isfinite(measured["input_i"]) or measured["input_i"] < SILENCE_LUFS:
+        log.warning("Short audio is silent (%.1f LUFS); skipping the limiter", measured["input_i"])
+        ff(commentary_mux_argv(ffmpeg, raw, None, dst, None), "faststart")
+        integrated, peak = parse_ebur128(ff(ebur128_argv(ffmpeg, dst), "ebur128"))
+        return {
+            "measured": _finite_or_none(measured),
+            "normalized": False,
+            "integrated": integrated if math.isfinite(integrated) else None,
+            "true_peak": peak if math.isfinite(peak) else None,
+            "attempts": [],
+        }
+
+    limited = work_dir / "limited.wav"
+    limit_db = LIMITER_START_DB
+    attempts: list[dict[str, float]] = []
+    integrated = peak = math.nan
+    for _ in range(FINALIZE_ATTEMPTS):
+        gain = applied = COMMENTARY_TARGET_LUFS - measured["input_i"]
+        for _ in range(GAIN_ITERATIONS):
+            applied = gain
+            ff(limiter_argv(ffmpeg, raw, limited, gain, 10 ** (limit_db / 20)), "limiter")
+            mix = parse_loudnorm(ff(commentary_measure_argv(ffmpeg, limited), "limiter measure"))
+            if abs(mix["input_i"] - COMMENTARY_TARGET_LUFS) <= GAIN_TOLERANCE_LU:
+                break
+            gain += COMMENTARY_TARGET_LUFS - mix["input_i"]
+        ff(commentary_mux_argv(ffmpeg, raw, limited, dst, mix), "loudnorm + mux")
+        integrated, peak = parse_ebur128(ff(ebur128_argv(ffmpeg, dst), "ebur128"))
+        attempts.append(
+            {"limit_db": round(limit_db, 2), "gain_db": round(applied, 2), "integrated": integrated,
+             "true_peak": peak}
+        )  # fmt: skip
+        if peak <= COMMENTARY_MAX_TRUE_PEAK:
+            break
+        limit_db -= peak - COMMENTARY_MAX_TRUE_PEAK + LIMITER_MARGIN_DB
+    else:
+        log.warning("true peak still %.1f dBTP after %d tries", peak, FINALIZE_ATTEMPTS)
+    limited.unlink(missing_ok=True)
+    return {
+        "measured": _finite_or_none(measured),
+        "normalized": True,
+        "integrated": integrated,
+        "true_peak": peak,
+        "attempts": attempts,
+    }
+
+
+def _public_target(public: Path, rel: str) -> Path:
+    path = Path(rel)
+    if not path.parts or path.is_absolute() or ".." in path.parts:
+        raise InvalidClipError(f"invalid public path: {rel!r}")
+    return public / path
+
+
+def stage_commentary(
+    props: Mapping[str, Any],
+    out_dir: Path,
+    *,
+    precuts: Sequence[tuple[Path, str, float, float]],
+    copies: Mapping[str, Path],
+    edl: EDL,
+    write_public: Callable[[Path], object] | None = None,
+    sidecar_extra: Mapping[str, Any] | None = None,
+    thumbnail_at_s: float = 1.0,
+    runner: Runner = run_process,
+    timeout_s: float = DEFAULT_RENDER_TIMEOUT_S,
+    ffmpeg_timeout_s: float = DEFAULT_FFMPEG_TIMEOUT_S,
+    step_timeout: Callable[[float], float] | None = None,
+    render_dir: Path | None = None,
+    basename: str = "clip",
+    concurrency: int | None = None,
+    node: str = "node",
+    ffmpeg: str = "ffmpeg",
+) -> StagedClip:
+    """Render a commentary Short (the `CommentaryShort` composition) into the private work
+    dir `out_dir/.<basename>.work`, ready to be published as
+    `out_dir/<basename>.{mp4,jpg,json}`. Work dir and publish rules are `stage_clip`'s.
+
+    `props` are the composition's props (`clipper.commentary.render_plan`, validated).
+    `precuts` are (source, public path, in_s, duration_s): each streamer clip is cut to CFR
+    30 fps into the public dir. `copies` maps public paths to files copied there (the
+    narration, the channel icon; copied, as Remotion refuses symlinks). `write_public`
+    writes generated files (the SFX). `finalize_commentary` masters the audio. The sidecar
+    holds the summary `edl` (what campaigns, posting and the review page read) and
+    `sidecar_extra` (the full props under `commentary`).
+
+    `step_timeout(wanted_s)` caps each step's timeout (each pre-cut, the render, the
+    finalize budget, the thumbnail) to the caller's stage budget, asked just before the
+    step; it may raise to stop the render when that budget is spent.
+    """
+    cap = step_timeout or (lambda wanted_s: wanted_s)
+    if not _BASENAME.fullmatch(basename):
+        raise ValueError(f"invalid basename: {basename!r}")
+    for src in [*(p[0] for p in precuts), *copies.values()]:
+        if not src.is_file():  # retryable: the volume may be briefly unavailable
+            raise RenderError(f"input not found: {src}")
+    render_dir, entry, cli = _render_entry(render_dir)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise RenderError(f"cannot create output dir {out_dir}: {exc}") from exc
+    out_dir = out_dir.resolve()
+    work_dir = out_dir / f".{basename}.work"
+    public = work_dir / "public"
+    props_file = work_dir / "props.json"
+    raw_video = work_dir / "raw.mp4"
+    staged_video = work_dir / "final.mp4"
+    staged_thumb = work_dir / "thumb.jpg"
+    staged_sidecar = work_dir / "sidecar.json"
+    video = out_dir / f"{basename}.mp4"
+    thumb = out_dir / f"{basename}.jpg"
+    sidecar = out_dir / f"{basename}.json"
+    duration_s = float(props["duration_s"])
+
+    with _sigterm_as_exit():
+        started = time.monotonic()
+        _prepare_work_dir(work_dir)
+        env = child_env(work_dir / "tmp")
+        try:
+            for src, rel, in_s, length_s in precuts:
+                dst = _public_target(public, rel)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                _run(
+                    runner,
+                    precut_argv(ffmpeg, src, dst, in_s, length_s + PRECUT_PAD_S),
+                    step="pre-cut",
+                    timeout_s=cap(ffmpeg_timeout_s),
+                    env=env,
+                )
+            for rel, src in copies.items():
+                dst = _public_target(public, rel)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dst)
+            if write_public is not None:
+                write_public(public)
+            _write_json(props_file, dict(props))
+            render_timeout_s = cap(timeout_s)
+            _remotion(
+                runner,
+                remotion_argv(
+                    node=node,
+                    cli=cli,
+                    entry=entry,
+                    output=raw_video,
+                    props_file=props_file,
+                    public_dir=public,
+                    concurrency=concurrency,
+                    timeout_s=render_timeout_s,
+                    composition=COMMENTARY_COMPOSITION_ID,
+                    extra_flags=COMMENTARY_REMOTION_FLAGS,
+                ),
+                timeout_s=render_timeout_s,
+                env=env,
+                cwd=render_dir,
+            )
+            remotion_seconds = time.monotonic() - started  # includes the pre-cuts
+            loudness = finalize_commentary(
+                runner, ffmpeg, raw_video, staged_video, work_dir, env=env,
+                timeout_s=ffmpeg_timeout_s, budget_s=cap(DEFAULT_FINALIZE_BUDGET_S),
+            )  # fmt: skip
+            _run(
+                runner,
+                thumbnail_argv(ffmpeg, staged_video, staged_thumb, thumbnail_at_s),
+                step="thumbnail",
+                timeout_s=cap(ffmpeg_timeout_s),
+                env=env,
+            )
+            render_seconds = time.monotonic() - started
+            _write_json(
+                staged_sidecar,
+                {
+                    "sidecar_version": 1,
+                    "rendered_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "composition": COMMENTARY_COMPOSITION_ID,
+                    "width": WIDTH,
+                    "height": HEIGHT,
+                    "fps": FPS,
+                    "duration_s": duration_s,
+                    "duration_in_frames": round(duration_s * FPS),
+                    "files": {"video": video.name, "thumbnail": thumb.name},
+                    "loudness": {
+                        "target_lufs": COMMENTARY_TARGET_LUFS,
+                        "max_true_peak": COMMENTARY_MAX_TRUE_PEAK,
+                        **loudness,
+                    },
+                    "timings": {
+                        "remotion_seconds": round(remotion_seconds, 2),
+                        "total_seconds": round(render_seconds, 2),
+                    },
+                    **(sidecar_extra or {}),
+                    "edl": edl.to_props(),
+                },
+            )
+        except (OSError, ValueError) as exc:
+            shutil.rmtree(work_dir, ignore_errors=True)
+            raise RenderError(f"render I/O error: {exc}") from exc
+        except BaseException:
+            shutil.rmtree(work_dir, ignore_errors=True)
+            raise
+
+        log.info("rendered %s in %.1fs", video, render_seconds)
+        return StagedClip(
+            result=RenderResult(
+                video_path=video,
+                thumbnail_path=thumb,
+                sidecar_path=sidecar,
+                duration_s=duration_s,
                 render_seconds=render_seconds,
             ),
             video=staged_video,

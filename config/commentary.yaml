@@ -15,6 +15,11 @@
 #   exclude_streamers  Twitch logins or YouTube handles never used, even when trending.
 # A streamer who asks to be left out goes into exclude_streamers.
 #
+# Brand (CLP-148a), all optional: `display_name` is the name on the end card (default: the
+# account id); `watermark: true` burns a small moving watermark (the icon and
+# `watermark_text`, default display_name) into every Short; `icon` is a PNG under
+# assets/brand (default <account>/icon.png). Campaign accounts never carry a watermark.
+#
 # The monitor makes each channel's job once a day, from run_at in the account's timezone.
 # Set CLIPPER_COMMENTARY to read this file from somewhere else. Quote times: YAML reads an
 # unquoted 16:30 as a number.
@@ -38,6 +43,8 @@ channels:
   - account: random_gaming_yt   # Random Gaming, UCcMYw3Ae2crqXE2yzFBSUig
     source: twitch_clips
     prompt: commentary_gaming_v1
+    display_name: Random Gaming
+    watermark: true             # owner default (2026-11-29); moves every 8 s
     games:
       - name: Grand Theft Auto VI
         aliases: [GTA 6, GTA VI]

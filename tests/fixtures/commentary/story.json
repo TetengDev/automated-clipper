@@ -1,0 +1,87 @@
+{
+  "hook": "He walked into the bank with no plan",
+  "format": {
+    "hook_type": "bold_claim",
+    "structure": "story_arc",
+    "topic": "bank heist plan"
+  },
+  "runtime_s": 28.0,
+  "script": {
+    "lines": [
+      {
+        "text": "Caseoh has a brand new plan in GTA 6.",
+        "time_s": 0.15,
+        "kind": "spoken"
+      },
+      {
+        "text": "Step one: drive straight into the bank.",
+        "time_s": 3.6,
+        "kind": "spoken"
+      },
+      {
+        "text": "No mask, no crew, no getaway car.",
+        "time_s": 7.2,
+        "kind": "spoken"
+      },
+      {
+        "text": "Honestly, the confidence is unmatched.",
+        "time_s": 10.8,
+        "kind": "spoken"
+      },
+      {
+        "text": "NO MASK?!",
+        "time_s": 12.9,
+        "kind": "callout"
+      },
+      {
+        "text": "Watch the cops show up in seconds.",
+        "time_s": 14.2,
+        "kind": "spoken"
+      },
+      {
+        "text": "He still thinks this is going to work.",
+        "time_s": 17.8,
+        "kind": "spoken"
+      },
+      {
+        "text": "Vice City has never seen a heist like this.",
+        "time_s": 21.4,
+        "kind": "spoken"
+      },
+      {
+        "text": "The whole plan is falling apart right now.",
+        "time_s": 25.2,
+        "kind": "spoken"
+      }
+    ],
+    "cards": [
+      {
+        "text": "MEANWHILE...",
+        "after_clip": 0,
+        "duration_s": 2.0
+      }
+    ]
+  },
+  "clips": [
+    {
+      "clip_id": "CaseohCookedFixture-AbC123",
+      "start_s": 3.0,
+      "end_s": 17.0,
+      "at_s": 0.0,
+      "login": "caseoh_",
+      "name": "CaseOh",
+      "source_kind": "vertical",
+      "studio_file": "b1123/caseoh_cooked.mp4"
+    },
+    {
+      "clip_id": "SpeedLostSaveFixture-DeF456",
+      "start_s": 2.0,
+      "end_s": 14.0,
+      "at_s": 16.0,
+      "login": "ishowspeed",
+      "name": "IShowSpeed",
+      "source_kind": "vertical",
+      "studio_file": "b1123/speed_lost_save.mp4"
+    }
+  ]
+}

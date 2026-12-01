@@ -721,6 +721,52 @@ def test_job_given_up_at_claim_alerts(make_worker: MakeWorker, db: Path) -> None
     ]
 
 
+def test_a_job_given_up_at_claim_lets_its_stage_free_what_it_holds(
+    make_worker: MakeWorker, db: Path, tmp_path: Path
+) -> None:
+    """The stage never runs again for a job given up at claim (its workers died
+    mid-stage, e.g. killed on the last attempt), so its `on_give_up` hook frees what the
+    stage holds (CLP-148a: the day's commentary candidates)."""
+    freed: list[tuple[Path, int]] = []
+    worker = make_worker()
+    worker.commentary_stages = {
+        JobStatus.RENDERING: StageDef(
+            lambda job, ctx: None,
+            on_give_up=lambda conn, media, job_id: freed.append((media, job_id)),
+        )
+    }
+    worker.alert = lambda message: None
+    with closing(connect(db)) as conn:
+        job, _ = enqueue(conn, DAY, T0, creator="random_gaming_yt")
+        conn.execute("UPDATE jobs SET status = 'rendering', attempts = 5 WHERE id = ?", (job.id,))
+
+    assert not worker.run_once()
+
+    assert _status(db, job.id) is JobStatus.FAILED
+    assert freed == [(tmp_path / "media" / DAY.key, job.id)]
+
+
+def test_a_give_up_hook_that_fails_is_logged_not_raised(
+    make_worker: MakeWorker, db: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(conn: sqlite3.Connection, media: Path, job_id: int) -> None:
+        raise RuntimeError("disk gone")
+
+    worker = make_worker()
+    worker.commentary_stages = {
+        JobStatus.RENDERING: StageDef(lambda job, ctx: None, on_give_up=broken)
+    }
+    worker.alert = lambda message: None
+    with closing(connect(db)) as conn:
+        job, _ = enqueue(conn, DAY, T0, creator="random_gaming_yt")
+        conn.execute("UPDATE jobs SET status = 'rendering', attempts = 5 WHERE id = ?", (job.id,))
+
+    assert not worker.run_once()
+
+    assert _status(db, job.id) is JobStatus.FAILED
+    assert "could not free what its stage holds" in caplog.text
+
+
 def test_alert_that_cannot_be_sent_is_logged(
     make_worker: MakeWorker, db: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -782,9 +828,9 @@ def test_a_commentary_day_reaches_the_real_discovery_stage(
 def test_a_commentary_day_reaches_the_real_scripting_stage(
     make_worker: MakeWorker, db: Path
 ) -> None:
-    """Scripting is built (CLP-146), but until voicing and rendering ship (CLP-147,
-    CLP-148) it skips the day before any `claude` call, storing nothing and sending no
-    alert. The stage itself is tested in test_commentary_script.py."""
+    """The worker runs the real scripting stage (CLP-146). This test's commentary.yaml has
+    no channel for the account, so the stage skips before any `claude` call, storing
+    nothing and sending no alert. The stage itself is tested in test_commentary_script.py."""
     pipeline = StubPipeline()
     worker = make_worker(pipeline)
     worker.commentary_stages = build_commentary_stages()
@@ -798,32 +844,14 @@ def test_a_commentary_day_reaches_the_real_scripting_stage(
 
     row = _row(db, job.id)
     assert row["status"] == "skipped"
-    assert (
-        row["skip_reason"]
-        == "commentary scripting waits for voicing and rendering (CLP-147, CLP-148)"
-    )
+    assert row["skip_reason"] == "no commentary channel for account random_gaming_yt"
     assert sum(pipeline.calls.values()) == 0
     assert alerts == []
 
 
-@pytest.mark.parametrize("status", list(commentary.NOT_BUILT))
-def test_every_unbuilt_commentary_status_has_a_placeholder_that_skips(
-    make_worker: MakeWorker, db: Path, status: JobStatus
-) -> None:
-    pipeline = StubPipeline()
-    worker = make_worker(pipeline)
-    worker.commentary_stages = build_commentary_stages()
-    with closing(connect(db)) as conn:
-        job, _ = enqueue(conn, DAY, T0, creator="random_gaming_yt")
-        conn.execute("UPDATE jobs SET status = ? WHERE id = ?", (status.value, job.id))
-
-    assert worker.run_once()
-
-    row = _row(db, job.id)
-    assert row["status"] == "skipped"
-    assert row["skip_reason"].startswith("commentary ")
-    assert "is not built yet (CLP-14" in row["skip_reason"]
-    assert sum(pipeline.calls.values()) == 0  # transcribing/rendering: not the clip stage
+def test_every_commentary_stage_is_built() -> None:
+    assert commentary.NOT_BUILT == {}
+    assert set(commentary.BUILT) == set(COMMENTARY_PIPELINE) - TERMINAL - {JobStatus.DETECTED}
 
 
 def test_build_commentary_stages_covers_the_commentary_chain_only() -> None:

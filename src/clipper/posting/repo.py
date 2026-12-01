@@ -27,7 +27,7 @@ from typing import Any
 
 from clipper.clips import get_version
 from clipper.db import transaction
-from clipper.edl import EDL, has_ai_elements
+from clipper.edl import EDL, requires_ai_label
 from clipper.jobs.models import from_iso, to_iso, utcnow
 from clipper.metadata import (
     PLATFORM_LIMITS,
@@ -1052,9 +1052,10 @@ def metadata_for(
     Posts scheduled before CLP-97 fall back to the clip version's platform variant (CLP-96,
     without campaign tags or the paid flag), else its single title and caption.
 
-    `edl` is the clip's EDL read now (the render sidecar, None when unknown). When it has
-    an AI element the AI flag is set, whatever was stored (CLP-121): a clip whose sidecar
-    gained an AI element after scheduling, or a post from before CLP-97, still goes out
+    `edl` is the clip's EDL read now (the render sidecar, None when unknown). When it needs
+    the AI label (`edl.requires_ai_label`: not for generic TTS narration, CLP-148) the AI
+    flag is set, whatever was stored (CLP-121): a clip whose sidecar gained such an element
+    after scheduling, or a post from before CLP-97, still goes out
     disclosed. A stored flag is never cleared. A flag turned on here is written to the
     post's stored metadata (for a post from before CLP-97, the metadata built here), so
     the row records what was sent, and audited as `post_ai_flag_set` at `now`. The write is
@@ -1062,7 +1063,7 @@ def metadata_for(
     left as it is (the metadata returned still has the flag). The write opens its own
     transaction, so call this with `edl` outside any transaction."""
     metadata = _metadata_for(conn, post)
-    if edl is None or not has_ai_elements(edl):
+    if edl is None or not requires_ai_label(edl):
         return metadata
     flag = ai_flag(post.platform)
     if metadata.flags.get(flag):

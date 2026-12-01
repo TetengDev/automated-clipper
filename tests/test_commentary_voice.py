@@ -261,10 +261,9 @@ def _used(conn: sqlite3.Connection, clip_id: int) -> int:
 # --- registration --------------------------------------------------------------------------
 
 
-def test_voicing_is_built_and_rendering_is_still_a_placeholder() -> None:
+def test_voicing_is_built() -> None:
     assert commentary.BUILT[JobStatus.VOICING] is cv.STAGE
     assert JobStatus.VOICING not in commentary.NOT_BUILT
-    assert JobStatus.RENDERING in commentary.NOT_BUILT
     assert cv.STAGE.artifact is None  # the files are per clip; the stage checks them itself
 
 
@@ -799,8 +798,8 @@ def test_the_model_is_not_checked_when_every_story_is_voiced(conn, media, monkey
 def test_the_worker_voices_a_day_and_moves_it_on_to_rendering(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The real stage map: voicing runs under the worker's lease, the job advances to
-    rendering, whose placeholder skips the day until CLP-148 ships."""
+    """The real stage map: voicing runs under the worker's lease and the job advances to
+    rendering (tested in test_commentary_render.py)."""
     from clipper.jobs.worker import Worker
     from clipper.pipeline import build_commentary_stages, build_stages
 
@@ -830,8 +829,4 @@ def test_the_worker_voices_a_day_and_moves_it_on_to_rendering(
     assert db.execute("SELECT status FROM jobs WHERE id = 1").fetchone()[0] == "rendering"
     assert _status(db, dropped) == "archived"
     assert _voice(tmp_path / "media" / DAY.key)
-
-    assert worker.run_once()
-    status, reason = db.execute("SELECT status, skip_reason FROM jobs WHERE id = 1").fetchone()
-    assert (status, reason) == ("skipped", "commentary rendering is not built yet (CLP-148)")
     assert alerts == []

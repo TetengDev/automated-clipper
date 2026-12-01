@@ -77,4 +77,13 @@ export type Edl = {
   /** v2 jump cuts: the kept ranges, spanning `source`; null means the one range `source`. */
   segments: Segment[] | null;
   cuts: Cut[];
+  /** Synthetic narration of a commentary Short's summary EDL (CLP-148, AI disclosure);
+   *  not used by the renderer. */
+  narration?: Narration | null;
+};
+
+export type Narration = {
+  kind: "generic_tts" | "cloned_voice";
+  engine: string;
+  voice: string;
 };

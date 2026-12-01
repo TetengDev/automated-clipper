@@ -67,7 +67,6 @@ render for 48 h is over.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import logging
 import math
@@ -77,7 +76,7 @@ import sqlite3
 import stat
 import traceback
 import unicodedata
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -92,12 +91,14 @@ from clipper.jobs.stages import Deferred, PermanentError, StageContext, StageDef
 from clipper.metadata import coerce_variants, variants_json
 from clipper.pipeline.boundaries import DETECT_TIMEOUT_S, detect_cuts, polish
 from clipper.pipeline.common import (
+    SLOT_RETRY,
     STAGE_BUDGET_S,
     Deadline,
     StageTimeout,
     creator_for,
     episode_since,
     read_json,
+    render_slot,
     settings_for,
     strip_control,
     write_json_atomic,
@@ -158,9 +159,6 @@ FAILURES_MARKER = "render_failures.json"
 MAX_MARKER_BYTES = 4096
 """A larger failure marker is not ours: it counts as no failures."""
 _VERSION = re.compile(r"^[\w.-]{1,64}$")
-SLOTS_DIR = ".render_slots"
-"""Under the media root: one lock file per render slot (`max_concurrent_renders`)."""
-SLOT_RETRY = timedelta(minutes=1)
 FAILING_MARKER = ".render_failing_since"
 """In the job's media dir: when the current episode of deferrals with a failed render
 began, and the last one (`episode_since`); removed once the stage ends."""
@@ -463,28 +461,6 @@ def _fence(job: Job, ctx: StageContext) -> Callable[[sqlite3.Connection], None] 
     return lambda conn: hold_lease(conn, job.id, worker_id, ctx.clock())
 
 
-@contextlib.contextmanager
-def _render_slot(media_root: Path, slots: int) -> Iterator[bool]:
-    """Hold the first free of `slots` slot files (an exclusive flock) while the block runs;
-    yields False when every slot is taken."""
-    slot_dir = media_root / SLOTS_DIR
-    slot_dir.mkdir(exist_ok=True)
-    for index in range(slots):
-        # Render children never inherit the fd (Popen's close_fds), so the lock dies with us.
-        fd = os.open(slot_dir / str(index), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(fd)
-            continue
-        try:
-            yield True
-        finally:
-            os.close(fd)  # releases the lock
-        return
-    yield False
-
-
 def _left_out(rank: int, failures: int, error: str) -> str:
     return f"clip {rank}: render failed {failures} times: {error}"[:MAX_REASON_CHARS]
 
@@ -505,7 +481,7 @@ def _defer(ctx: StageContext, until: datetime, reason: str, *, failing: bool) ->
 
 def render_clips(job: Job, ctx: StageContext) -> None:
     slots = ctx.config.settings.max_concurrent_renders
-    with _render_slot(ctx.media_dir.parent, slots) as held:
+    with render_slot(ctx.media_dir.parent, slots) as held:
         if not held:
             raise Deferred(ctx.clock() + SLOT_RETRY, f"all {slots} render slot(s) are busy")
         _render_clips(job, ctx)

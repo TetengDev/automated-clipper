@@ -76,6 +76,7 @@ _WINDOW = re.compile(r"([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)")
 APP_ENV_NAMES = frozenset(
     {
         "CLIPPER_ACCOUNTS",
+        "CLIPPER_BRAND_DIR",
         "CLIPPER_CAMPAIGNS",
         "CLIPPER_COMMENTARY",
         "CLIPPER_CONFIG",

@@ -187,6 +187,103 @@ def insert_pending_clip(
     return ClipVersionRef(clip_id=clip_id, version=1)
 
 
+class AttachConflict(RuntimeError):
+    """The clip no longer waits for this render (reviewed, archived or re-versioned)."""
+
+
+WAITING_FOR_RENDER = "re_rendering"
+ARCHIVED = "archived"
+
+
+def attach_render(
+    conn: sqlite3.Connection,
+    *,
+    clip_id: int,
+    version: int,
+    result: RenderResult,
+    gate_reasons: Sequence[str],
+    story_format: Mapping[str, object] | None = None,
+    now: str | None = None,
+    fence: Callable[[sqlite3.Connection], None] | None = None,
+    publish: Callable[[], None] | None = None,
+) -> None:
+    """Attach a commentary Short's render (CLP-148a) to the version the scripting stage
+    stored, and send the clip to review: `pending_review`, or `needs_attention` when a gate
+    failed. Only a clip still `re_rendering` at `version` changes; otherwise AttachConflict.
+
+    `story_format` replaces the story's `format` (the palette the render used joins it).
+    One transaction (CLP-66): `fence` first, `publish` (the files) last; any raise rolls
+    every row back."""
+    stamp = now or _now()
+    status = _status(ClipMeta(gate_reasons=gate_reasons))
+    with transaction(conn):
+        if fence is not None:
+            fence(conn)
+        moved = conn.execute(
+            "UPDATE clips SET status = ?, updated_at = ?"
+            " WHERE id = ? AND status = ? AND current_version = ?",
+            (status.value, stamp, clip_id, WAITING_FOR_RENDER, version),
+        ).rowcount
+        if moved != 1:
+            raise AttachConflict(f"clip {clip_id} v{version} no longer waits for its render")
+        conn.execute(
+            "UPDATE clip_versions SET video_path = ?, thumb_path = ?, duration_s = ?,"
+            " gate_reasons = ?, captions_enabled = 1 WHERE clip_id = ? AND version = ?",
+            (
+                str(result.video_path),
+                str(result.thumbnail_path),
+                result.duration_s,
+                json.dumps(list(gate_reasons)),
+                clip_id,
+                version,
+            ),
+        )
+        if story_format is not None:
+            conn.execute(
+                "UPDATE commentary_stories SET format = ? WHERE clip_id = ? AND version = ?",
+                (json.dumps(story_format, ensure_ascii=False), clip_id, version),
+            )
+        if publish is not None:
+            publish()
+
+
+def archive_unrendered(
+    conn: sqlite3.Connection,
+    *,
+    clip_id: int,
+    reason: str,
+    now: str | None = None,
+    fence: Callable[[sqlite3.Connection], None] | None = None,
+) -> bool:
+    """Archive a commentary story the rendering stage left out (CLP-148a) and free its
+    candidates (`used_by_clip_id`) for a later day. Only a clip still `re_rendering` changes;
+    returns whether it did. `reason` lands in the version's note. Fenced like
+    `attach_render`."""
+    stamp = now or _now()
+    with transaction(conn):
+        if fence is not None:
+            fence(conn)
+        row = conn.execute(
+            "SELECT current_version FROM clips WHERE id = ? AND status = ?",
+            (clip_id, WAITING_FOR_RENDER),
+        ).fetchone()
+        if row is None:
+            return False
+        conn.execute(
+            "UPDATE clips SET status = ?, updated_at = ? WHERE id = ?", (ARCHIVED, stamp, clip_id)
+        )
+        conn.execute(
+            "UPDATE clip_versions SET note = ? WHERE clip_id = ? AND version = ?",
+            (reason, clip_id, row[0]),
+        )
+        conn.execute(
+            "UPDATE story_candidates SET used_by_clip_id = NULL, updated_at = ?"
+            " WHERE used_by_clip_id = ?",
+            (stamp, clip_id),
+        )
+    return True
+
+
 def add_clip_version(
     conn: sqlite3.Connection,
     *,

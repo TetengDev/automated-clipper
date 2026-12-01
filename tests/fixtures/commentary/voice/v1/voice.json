@@ -1,0 +1,415 @@
+{
+  "schema": 1,
+  "engine": "kokoro-onnx",
+  "engine_version": "0.6.1",
+  "model_sha256": "beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a",
+  "voices_sha256": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+  "voice": "am_fenrir",
+  "speed": 1.15,
+  "sample_rate": 24000,
+  "duration_s": 28.0,
+  "script_sha256": "099ccf16c69a1c3a0f05eea5c2110bcbb6780a39096cb0e216c4157673a14684",
+  "timing_source": "kokoro",
+  "lines": [
+    {
+      "index": 0,
+      "text": "Caseoh has a brand new plan in GTA 6.",
+      "kind": "spoken",
+      "planned_s": 0.15,
+      "start_s": 0.15,
+      "end_s": 2.7623,
+      "speed_used": 1.15,
+      "words": [
+        {
+          "text": "Caseoh",
+          "start_s": 0.15,
+          "end_s": 0.55
+        },
+        {
+          "text": "has",
+          "start_s": 0.6,
+          "end_s": 0.725
+        },
+        {
+          "text": "a",
+          "start_s": 0.75,
+          "end_s": 0.775
+        },
+        {
+          "text": "brand",
+          "start_s": 0.825,
+          "end_s": 1.1
+        },
+        {
+          "text": "new",
+          "start_s": 1.15,
+          "end_s": 1.25
+        },
+        {
+          "text": "plan",
+          "start_s": 1.3,
+          "end_s": 1.6
+        },
+        {
+          "text": "in",
+          "start_s": 1.65,
+          "end_s": 1.75
+        },
+        {
+          "text": "GTA",
+          "start_s": 1.8,
+          "end_s": 2.35
+        },
+        {
+          "text": "6.",
+          "start_s": 2.425,
+          "end_s": 2.7623
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "text": "Step one: drive straight into the bank.",
+      "kind": "spoken",
+      "planned_s": 3.6,
+      "start_s": 3.6,
+      "end_s": 5.4017,
+      "speed_used": 1.15,
+      "words": [
+        {
+          "text": "Step",
+          "start_s": 3.6,
+          "end_s": 3.85
+        },
+        {
+          "text": "one:",
+          "start_s": 3.9,
+          "end_s": 4.125
+        },
+        {
+          "text": "drive",
+          "start_s": 4.2,
+          "end_s": 4.475
+        },
+        {
+          "text": "straight",
+          "start_s": 4.525,
+          "end_s": 4.75
+        },
+        {
+          "text": "into",
+          "start_s": 4.775,
+          "end_s": 4.925
+        },
+        {
+          "text": "the",
+          "start_s": 4.95,
+          "end_s": 5.0
+        },
+        {
+          "text": "bank.",
+          "start_s": 5.05,
+          "end_s": 5.4017
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "text": "No mask, no crew, no getaway car.",
+      "kind": "spoken",
+      "planned_s": 7.2,
+      "start_s": 7.2,
+      "end_s": 8.9163,
+      "speed_used": 1.15,
+      "words": [
+        {
+          "text": "No",
+          "start_s": 7.2,
+          "end_s": 7.3
+        },
+        {
+          "text": "mask,",
+          "start_s": 7.35,
+          "end_s": 7.6
+        },
+        {
+          "text": "no",
+          "start_s": 7.65,
+          "end_s": 7.775
+        },
+        {
+          "text": "crew,",
+          "start_s": 7.825,
+          "end_s": 8.025
+        },
+        {
+          "text": "no",
+          "start_s": 8.075,
+          "end_s": 8.175
+        },
+        {
+          "text": "getaway",
+          "start_s": 8.225,
+          "end_s": 8.5
+        },
+        {
+          "text": "car.",
+          "start_s": 8.55,
+          "end_s": 8.9163
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "text": "Honestly, the confidence is unmatched.",
+      "kind": "spoken",
+      "planned_s": 10.8,
+      "start_s": 10.8,
+      "end_s": 12.569,
+      "speed_used": 1.15,
+      "words": [
+        {
+          "text": "Honestly,",
+          "start_s": 10.8,
+          "end_s": 11.2
+        },
+        {
+          "text": "the",
+          "start_s": 11.26,
+          "end_s": 11.31
+        },
+        {
+          "text": "confidence",
+          "start_s": 11.36,
+          "end_s": 11.81
+        },
+        {
+          "text": "is",
+          "start_s": 11.86,
+          "end_s": 11.96
+        },
+        {
+          "text": "unmatched.",
+          "start_s": 12.035,
+          "end_s": 12.569
+        }
+      ]
+    },
+    {
+      "index": 4,
+      "text": "NO MASK?!",
+      "kind": "callout",
+      "planned_s": 12.9,
+      "start_s": 12.9,
+      "end_s": 12.9,
+      "speed_used": null,
+      "words": []
+    },
+    {
+      "index": 5,
+      "text": "Watch the cops show up in seconds.",
+      "kind": "spoken",
+      "planned_s": 14.2,
+      "start_s": 14.2,
+      "end_s": 15.8523,
+      "speed_used": 1.15,
+      "words": [
+        {
+          "text": "Watch",
+          "start_s": 14.2,
+          "end_s": 14.45
+        },
+        {
+          "text": "the",
+          "start_s": 14.475,
+          "end_s": 14.525
+        },
+        {
+          "text": "cops",
+          "start_s": 14.575,
+          "end_s": 14.875
+        },
+        {
+          "text": "show",
+          "start_s": 14.925,
+          "end_s": 15.05
+        },
+        {
+          "text": "up",
+          "start_s": 15.075,
+          "end_s": 15.175
+        },
+        {
+          "text": "in",
+          "start_s": 15.2,
+          "end_s": 15.3
+        },
+        {
+          "text": "seconds.",
+          "start_s": 15.35,
+          "end_s": 15.8523
+        }
+      ]
+    },
+    {
+      "index": 6,
+      "text": "He still thinks this is going to work.",
+      "kind": "spoken",
+      "planned_s": 17.8,
+      "start_s": 17.8,
+      "end_s": 19.5163,
+      "speed_used": 1.15,
+      "words": [
+        {
+          "text": "He",
+          "start_s": 17.8,
+          "end_s": 17.875
+        },
+        {
+          "text": "still",
+          "start_s": 17.925,
+          "end_s": 18.15
+        },
+        {
+          "text": "thinks",
+          "start_s": 18.2,
+          "end_s": 18.425
+        },
+        {
+          "text": "this",
+          "start_s": 18.475,
+          "end_s": 18.625
+        },
+        {
+          "text": "is",
+          "start_s": 18.675,
+          "end_s": 18.75
+        },
+        {
+          "text": "going",
+          "start_s": 18.8,
+          "end_s": 19.0
+        },
+        {
+          "text": "to",
+          "start_s": 19.05,
+          "end_s": 19.125
+        },
+        {
+          "text": "work.",
+          "start_s": 19.175,
+          "end_s": 19.5163
+        }
+      ]
+    },
+    {
+      "index": 7,
+      "text": "Vice City has never seen a heist like this.",
+      "kind": "spoken",
+      "planned_s": 21.4,
+      "start_s": 21.4,
+      "end_s": 23.5003,
+      "speed_used": 1.15,
+      "words": [
+        {
+          "text": "Vice",
+          "start_s": 21.4,
+          "end_s": 21.625
+        },
+        {
+          "text": "City",
+          "start_s": 21.675,
+          "end_s": 21.975
+        },
+        {
+          "text": "has",
+          "start_s": 22.025,
+          "end_s": 22.15
+        },
+        {
+          "text": "never",
+          "start_s": 22.2,
+          "end_s": 22.425
+        },
+        {
+          "text": "seen",
+          "start_s": 22.475,
+          "end_s": 22.65
+        },
+        {
+          "text": "a",
+          "start_s": 22.675,
+          "end_s": 22.7
+        },
+        {
+          "text": "heist",
+          "start_s": 22.75,
+          "end_s": 23.0
+        },
+        {
+          "text": "like",
+          "start_s": 23.025,
+          "end_s": 23.175
+        },
+        {
+          "text": "this.",
+          "start_s": 23.225,
+          "end_s": 23.5003
+        }
+      ]
+    },
+    {
+      "index": 8,
+      "text": "The whole plan is falling apart right now.",
+      "kind": "spoken",
+      "planned_s": 25.2,
+      "start_s": 25.2,
+      "end_s": 27.112,
+      "speed_used": 1.15,
+      "words": [
+        {
+          "text": "The",
+          "start_s": 25.2,
+          "end_s": 25.25
+        },
+        {
+          "text": "whole",
+          "start_s": 25.3,
+          "end_s": 25.475
+        },
+        {
+          "text": "plan",
+          "start_s": 25.525,
+          "end_s": 25.775
+        },
+        {
+          "text": "is",
+          "start_s": 25.8,
+          "end_s": 25.9
+        },
+        {
+          "text": "falling",
+          "start_s": 25.95,
+          "end_s": 26.225
+        },
+        {
+          "text": "apart",
+          "start_s": 26.25,
+          "end_s": 26.55
+        },
+        {
+          "text": "right",
+          "start_s": 26.6,
+          "end_s": 26.775
+        },
+        {
+          "text": "now.",
+          "start_s": 26.8,
+          "end_s": 27.112
+        }
+      ]
+    }
+  ],
+  "synth_s": 9.2,
+  "rtf": 0.67
+}

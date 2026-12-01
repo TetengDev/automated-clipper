@@ -1,0 +1,10 @@
+{
+  "schema_version": 2,
+  "source": { "path": "clips/1/v1.mp4", "in_s": 0, "out_s": 28 },
+  "hook": { "text": "Did you see that?", "style": "question", "duration_s": 2 },
+  "words": [
+    { "text": "Caseoh", "start_s": 0.15, "end_s": 0.55 },
+    { "text": "has", "start_s": 0.6, "end_s": 0.725 }
+  ],
+  "narration": { "kind": "generic_tts", "engine": "kokoro-onnx", "voice": "am_fenrir" }
+}

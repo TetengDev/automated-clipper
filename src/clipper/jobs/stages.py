@@ -79,6 +79,10 @@ Stage = Callable[[Job, StageContext], None]
 class StageDef:
     run: Stage
     artifact: str | None = None
+    on_give_up: Callable[[sqlite3.Connection, Path, int], None] | None = None
+    """Called as (conn, media_dir, job_id) after the queue gave a job at this status up at
+    claim (its claimers died mid-stage, so the stage never runs again): frees what the
+    stage holds outside the job row. The worker logs, never raises, what it raises."""
 
     def __post_init__(self) -> None:
         if self.artifact is not None:

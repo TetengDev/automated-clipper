@@ -1,9 +1,11 @@
 import type React from "react";
-import { type CalculateMetadataFunction, Composition } from "remotion";
+import { type CalculateMetadataFunction, Composition, Still } from "remotion";
 import { Clip } from "./Clip";
 import { CommentaryShort } from "./commentary/CommentaryShort";
+import { CommentaryThumb } from "./commentary/CommentaryThumb";
 import { totalFrames } from "./commentary/timeline";
-import type { CommentaryProps } from "./commentary/types";
+import type { CommentaryProps, ThumbProps } from "./commentary/types";
+import { parseThumbProps } from "./commentary/thumbValidate";
 import { parseCommentaryProps } from "./commentary/validate";
 import { FPS, HEIGHT, WIDTH, type Edl } from "./types";
 import { durationInFrames, parseEdl } from "./validate";
@@ -69,6 +71,21 @@ const commentaryMetadata: CalculateMetadataFunction<CommentaryProps> = ({ props 
   return { durationInFrames: totalFrames(parsed, FPS), props: parsed };
 };
 
+// Preview props for the thumbnail still (`remotion studio`, expects public/sample.jpg).
+const thumbDefaults: ThumbProps = {
+  schema_version: 1,
+  frame: "sample.jpg",
+  orientation: "landscape",
+  text: "Five Cops Behind",
+  palette: { name: "yellow", accent: "#FFD400", accent2: "#00E5FF", ink: "#0B0716" },
+  icon: null,
+};
+
+// Validates the props (ThumbValidationError aborts the still).
+const thumbMetadata: CalculateMetadataFunction<ThumbProps> = ({ props }) => {
+  return { props: parseThumbProps(props) };
+};
+
 export const RemotionRoot: React.FC = () => {
   return (
     <>
@@ -91,6 +108,14 @@ export const RemotionRoot: React.FC = () => {
         durationInFrames={150}
         defaultProps={commentaryDefaults}
         calculateMetadata={commentaryMetadata}
+      />
+      <Still
+        id="CommentaryThumb"
+        component={CommentaryThumb}
+        width={WIDTH}
+        height={HEIGHT}
+        defaultProps={thumbDefaults}
+        calculateMetadata={thumbMetadata}
       />
     </>
   );

@@ -5,6 +5,7 @@ flags, `finalize_commentary` (the render spike's limiter chain, -13 LUFS, true p
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -13,8 +14,9 @@ import pytest
 
 from clipper import render
 from clipper.edl import parse_edl
+from clipper.pipeline.common import StageTimeout
 from clipper.render import InvalidClipError, RenderError
-from commentary_support import Script, good_runner
+from commentary_support import STILL_JPEG, Script, good_runner
 from commentary_support import ebur128_stderr as _ebur128
 from commentary_support import loudnorm_stderr as _loudnorm
 
@@ -178,6 +180,15 @@ SUMMARY = parse_edl(
 PROPS = {"schema_version": 1, "duration_s": 28.0}
 
 
+THUMB_PROPS = {"schema_version": 1, "frame": "thumb/frame.jpg", "text": "Five Cops Behind"}
+
+
+def _thumb(sources: dict[str, Path]) -> render.ThumbStill:
+    return render.ThumbStill(
+        source=sources["b.mp4"], at_s=6.5, frame="thumb/frame.jpg", props=THUMB_PROPS
+    )
+
+
 def _stage(tmp_path: Path, render_dir: Path, sources: dict[str, Path], runner: Script, **kw: Any):
     def write_public(public: Path) -> None:
         (public / "sfx").mkdir()
@@ -260,6 +271,26 @@ def test_every_step_takes_its_timeout_from_the_callers_budget(
     assert asked.count(render.DEFAULT_FFMPEG_TIMEOUT_S) == 3  # 2 pre-cuts + the thumbnail
 
 
+def test_the_still_and_its_frame_take_their_timeouts_from_the_callers_budget(
+    tmp_path: Path, render_dir: Path, sources: dict[str, Path]
+) -> None:
+    asked: list[float] = []
+
+    def budget(wanted: float) -> float:
+        asked.append(wanted)
+        return min(wanted, 42.0)
+
+    runner = _good()
+    _stage(tmp_path, render_dir, sources, runner, step_timeout=budget, thumb=_thumb(sources))
+    by_step = dict((c["step"], c["timeout"]) for c in runner.calls)
+    assert by_step["frame"] == render.THUMB_FRAME_TIMEOUT_S == 30.0
+    assert by_step["still"] == 42.0
+    assert asked.count(render.DEFAULT_FFMPEG_TIMEOUT_S) == 3  # 2 pre-cuts + the frame grab
+    assert render.THUMB_FRAME_TIMEOUT_S in asked
+    assert render.DEFAULT_STILL_TIMEOUT_S in asked
+    assert render.DEFAULT_STILL_TIMEOUT_S == 120.0
+
+
 def test_a_spent_budget_stops_the_render_before_the_next_step(
     tmp_path: Path, render_dir: Path, sources: dict[str, Path]
 ) -> None:
@@ -300,3 +331,185 @@ def test_a_missing_input_file_is_a_render_error(
     sources["narration.wav"].unlink()
     with pytest.raises(RenderError, match="narration.wav"):
         _stage(tmp_path, render_dir, sources, _good())
+
+
+# --- the custom thumbnail (CLP-148b) ----------------------------------------------------------
+
+
+def _published(tmp_path: Path, staged: render.StagedClip) -> tuple[bytes, dict[str, Any]]:
+    try:
+        staged.publish()
+    finally:
+        staged.discard()
+    out = tmp_path / "out" / "clips" / "1"
+    return (out / "v1.jpg").read_bytes(), json.loads((out / "v1.json").read_text())
+
+
+def test_the_still_replaces_the_frame_grab_after_the_video(
+    tmp_path: Path, render_dir: Path, sources: dict[str, Path]
+) -> None:
+    runner = _good()
+    staged = _stage(tmp_path, render_dir, sources, runner, thumb=_thumb(sources))
+    assert runner.steps() == [
+        "precut", "precut", "remotion", "measure", "limiter", "measure_wav", "mux",
+        "ebur128", "thumb", "frame", "still",
+    ]  # fmt: skip
+    frame = next(c["argv"] for c in runner.calls if c["step"] == "frame")
+    assert frame[frame.index("-ss") + 1] == "6.500"
+    assert frame[frame.index("-i") + 1] == str(sources["b.mp4"])
+    assert "-protocol_whitelist" in frame  # the input guard
+    assert frame[-1] == str(staged.work_dir / "public" / "thumb" / "frame.jpg")
+    still = next(c["argv"] for c in runner.calls if c["step"] == "still")
+    assert still[2:5] == ["still", "src/index.ts", "CommentaryThumb"]
+    assert "--image-format=jpeg" in still
+    assert f"--public-dir={staged.work_dir / 'public'}" in still
+    assert runner.thumb_props == THUMB_PROPS
+    assert runner.props == PROPS  # the Short's own props are untouched
+    jpg, sidecar = _published(tmp_path, staged)
+    assert jpg == STILL_JPEG
+    assert sidecar["files"]["thumbnail"] == "v1.jpg"
+    assert sidecar["thumbnail"] == {"made_by": "still", "props": THUMB_PROPS}
+
+
+def test_without_a_still_the_frame_grab_is_the_thumbnail(
+    tmp_path: Path, render_dir: Path, sources: dict[str, Path]
+) -> None:
+    runner = _good()
+    jpg, sidecar = _published(tmp_path, _stage(tmp_path, render_dir, sources, runner))
+    assert "still" not in runner.steps() and "frame" not in runner.steps()
+    assert jpg == b"thumb"
+    assert sidecar["thumbnail"] == {"made_by": "frame_grab", "props": None}
+
+
+def _fallback(
+    tmp_path: Path,
+    render_dir: Path,
+    sources: dict[str, Path],
+    runner: Script,
+    caplog: pytest.LogCaptureFixture,
+    **kw: Any,
+) -> dict[str, Any]:
+    with caplog.at_level(logging.WARNING, logger="clipper.render"):
+        staged = _stage(tmp_path, render_dir, sources, runner, thumb=_thumb(sources), **kw)
+    jpg, sidecar = _published(tmp_path, staged)
+    assert jpg == b"thumb"  # the frame grab stays
+    assert sidecar["thumbnail"]["made_by"] == "frame_grab"
+    # One warning, and no error: the Short itself rendered fine.
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1, [r.getMessage() for r in warnings]
+    assert warnings[0].levelno == logging.WARNING
+    assert "keeping the frame grab" in warnings[0].getMessage()
+    return sidecar
+
+
+def test_a_failed_still_keeps_the_frame_grab(
+    tmp_path: Path, render_dir: Path, sources: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    runner = _good()
+    runner.fail = "still"
+    _fallback(tmp_path, render_dir, sources, runner, caplog)
+
+
+def test_props_the_still_rejects_keep_the_frame_grab(
+    tmp_path: Path, render_dir: Path, sources: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    runner = _good()
+    runner.fail = "still"
+    runner.fail_stderr = "Error: ThumbValidationError: invalid thumbnail props: /text: bad"
+    _fallback(tmp_path, render_dir, sources, runner, caplog)
+    assert "/text: bad" in caplog.records[-1].getMessage()
+
+
+def test_a_still_that_times_out_keeps_the_frame_grab(
+    tmp_path: Path, render_dir: Path, sources: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    runner = _good()
+    runner.hang = "still"
+    _fallback(tmp_path, render_dir, sources, runner, caplog)
+
+
+def test_a_failed_frame_cut_keeps_the_frame_grab(
+    tmp_path: Path, render_dir: Path, sources: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    runner = _good()
+    runner.fail = "frame"
+    _fallback(tmp_path, render_dir, sources, runner, caplog)
+    assert "still" not in runner.steps()
+
+
+def test_a_still_of_2_mb_or_more_keeps_the_frame_grab(
+    tmp_path: Path, render_dir: Path, sources: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    runner = _good()
+    runner.still_bytes = STILL_JPEG + b"x" * (render.MAX_THUMB_BYTES - len(STILL_JPEG))
+    _fallback(tmp_path, render_dir, sources, runner, caplog)
+    assert "2 MB" in caplog.records[-1].getMessage()
+
+
+def test_a_still_just_under_2_mb_is_used(
+    tmp_path: Path, render_dir: Path, sources: dict[str, Path]
+) -> None:
+    runner = _good()
+    runner.still_bytes = STILL_JPEG + b"x" * (render.MAX_THUMB_BYTES - len(STILL_JPEG) - 1)
+    staged = _stage(tmp_path, render_dir, sources, runner, thumb=_thumb(sources))
+    jpg, _ = _published(tmp_path, staged)
+    assert jpg == runner.still_bytes
+
+
+def test_a_still_that_is_not_a_jpeg_keeps_the_frame_grab(
+    tmp_path: Path, render_dir: Path, sources: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    runner = _good()
+    runner.still_bytes = b"\x89PNG\r\n\x1a\n"
+    _fallback(tmp_path, render_dir, sources, runner, caplog)
+
+
+def test_a_missing_frame_source_keeps_the_frame_grab(
+    tmp_path: Path, render_dir: Path, sources: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    thumb = render.ThumbStill(
+        source=tmp_path / "gone.mp4", at_s=1.0, frame="thumb/frame.jpg", props=THUMB_PROPS
+    )
+    runner = _good()
+    with caplog.at_level(logging.WARNING, logger="clipper.render"):
+        staged = _stage(tmp_path, render_dir, sources, runner, thumb=thumb)
+    jpg, _ = _published(tmp_path, staged)
+    assert jpg == b"thumb"
+    assert "frame" not in runner.steps()
+
+
+def test_a_budget_spent_before_the_still_stops_the_render(
+    tmp_path: Path, render_dir: Path, sources: dict[str, Path]
+) -> None:
+    """A spent stage budget is not a thumbnail problem: it stops the render like any other
+    step (the stage defers the Short) instead of costing only the custom thumbnail and
+    then failing at the gates."""
+
+    def budget(wanted: float) -> float:
+        if wanted == render.DEFAULT_STILL_TIMEOUT_S:
+            raise StageTimeout("stage exceeded its 100 min budget")
+        return wanted
+
+    runner = _good()
+    with pytest.raises(StageTimeout):
+        _stage(tmp_path, render_dir, sources, runner, step_timeout=budget, thumb=_thumb(sources))
+    assert "still" not in runner.steps()
+    assert not (tmp_path / "out" / "clips" / "1" / ".v1.work").exists()
+    assert not (tmp_path / "out" / "clips" / "1" / "v1.jpg").exists()
+
+
+def test_a_sigterm_during_the_still_stops_the_render_and_cleans_up(
+    tmp_path: Path, render_dir: Path, sources: dict[str, Path]
+) -> None:
+    """SystemExit (docker stop) is never taken for a thumbnail problem."""
+
+    class Stopped(Script):
+        def __call__(self, argv: list[str], **kw: Any) -> Any:
+            if self.step(argv) == "still":
+                raise SystemExit(143)
+            return super().__call__(argv, **kw)
+
+    runner = Stopped(**_good().answers)
+    with pytest.raises(SystemExit):
+        _stage(tmp_path, render_dir, sources, runner, thumb=_thumb(sources))
+    assert not (tmp_path / "out" / "clips" / "1" / ".v1.work").exists()

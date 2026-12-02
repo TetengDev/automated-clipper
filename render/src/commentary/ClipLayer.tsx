@@ -10,6 +10,25 @@ import { WINDOW_H, WINDOW_TOP, WINDOW_W } from "./layout";
 import { duckVolume } from "./timeline";
 import type { ClipSegment, Duck } from "./types";
 
+/** The studio v5 window a landscape clip plays in (rounded, ringed, shadowed). Its child
+ * (the clip or, in the thumbnail still, its frame) fills it. */
+export const ClipWindow: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <div
+    style={{
+      position: "absolute",
+      top: WINDOW_TOP,
+      left: (WIDTH - WINDOW_W) / 2,
+      width: WINDOW_W,
+      height: WINDOW_H,
+      borderRadius: 28,
+      overflow: "hidden",
+      boxShadow: "0 30px 80px rgba(0,0,0,0.7), 0 0 0 4px rgba(255,255,255,0.85)",
+    }}
+  >
+    {children}
+  </div>
+);
+
 export const ClipLayer: React.FC<{ segment: ClipSegment; duck: Duck }> = ({ segment, duck }) => {
   const { fps } = useVideoConfig();
   const src = staticFile(segment.src);
@@ -19,24 +38,13 @@ export const ClipLayer: React.FC<{ segment: ClipSegment; duck: Duck }> = ({ segm
     return (
       <AbsoluteFill style={{ backgroundColor: "#05030a", overflow: "hidden" }}>
         <BlurredBackdrop src={src} trimBefore={0} brightness={0.45} />
-        <div
-          style={{
-            position: "absolute",
-            top: WINDOW_TOP,
-            left: (WIDTH - WINDOW_W) / 2,
-            width: WINDOW_W,
-            height: WINDOW_H,
-            borderRadius: 28,
-            overflow: "hidden",
-            boxShadow: "0 30px 80px rgba(0,0,0,0.7), 0 0 0 4px rgba(255,255,255,0.85)",
-          }}
-        >
+        <ClipWindow>
           <OffthreadVideo
             src={src}
             volume={volume}
             style={{ width: "100%", height: "100%", objectFit: "cover" }}
           />
-        </div>
+        </ClipWindow>
       </AbsoluteFill>
     );
   }

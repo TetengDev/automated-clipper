@@ -35,22 +35,32 @@ def ebur128_stderr(i: float, peak: float) -> str:
     )
 
 
+STILL_JPEG = b"\xff\xd8\xff\xe0still"
+"""What the fake `remotion still` writes: a JPEG's magic bytes and a marker."""
+
+
 class Script:
     """A fake render runner: records each argv and answers by step from queues of stderr
-    (the last answer repeats). Writes each step's output file."""
+    (the last answer repeats). Writes each step's output file. `fail` makes one step exit
+    1, `hang` makes one time out; the thumbnail still writes `still_bytes`."""
 
     def __init__(self, **answers: list[str]) -> None:
         self.answers = {k: list(v) for k, v in answers.items()}
         self.calls: list[dict[str, Any]] = []
         self.fail: str | None = None
+        self.hang: str | None = None
         self.fail_stderr = "boom"
         self.props: Any = None
+        self.thumb_props: Any = None
+        self.still_bytes = STILL_JPEG
 
     @staticmethod
     def step(argv: list[str]) -> str:
         joined = " ".join(argv)
         if any(a.endswith("remotion-cli.js") for a in argv):
-            return "remotion"
+            return "still" if argv[2] == "still" else "remotion"
+        if "image2" in argv and Path(argv[-1]).parent.name == "thumb":
+            return "frame"
         if "alimiter" in joined:
             return "limiter"
         if "ebur128" in joined:
@@ -70,6 +80,8 @@ class Script:
         self.calls.append({"step": step, "argv": argv, **kw})
         if step == self.fail:
             return subprocess.CompletedProcess(argv, 1, "", self.fail_stderr)
+        if step == self.hang:
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout", 0), stderr="still waiting")
         stderr = ""
         queue = self.answers.get(step)
         if queue:
@@ -78,7 +90,11 @@ class Script:
             props = next(a for a in argv if a.startswith("--props="))[len("--props=") :]
             self.props = json.loads(Path(props).read_text())
             Path(argv[5]).write_bytes(b"raw")
-        elif step in ("precut", "limiter", "mux", "thumb"):
+        elif step == "still":
+            props = next(a for a in argv if a.startswith("--props="))[len("--props=") :]
+            self.thumb_props = json.loads(Path(props).read_text())
+            Path(argv[5]).write_bytes(self.still_bytes)
+        elif step in ("precut", "limiter", "mux", "thumb", "frame"):
             out = Path(argv[-1])
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(step.encode())

@@ -17,7 +17,7 @@ from clipper.jobs.models import Job, JobStatus
 from clipper.jobs.stages import StageContext
 from clipper.pipeline import commentary_render as cr
 from clipper.urls import SourceRef
-from commentary_support import fake_render_dir, good_runner, insert_job, seed_story
+from commentary_support import STILL_JPEG, fake_render_dir, good_runner, insert_job, seed_story
 from review_support import Env, login, make_env
 
 ACCOUNT = "random_gaming_yt"
@@ -84,4 +84,10 @@ def test_a_rendered_commentary_short_loads_on_the_review_page(
 
     video = client.get(f"/media/clip/{clip_id}/1/video")
     assert video.status_code == 200
+
+    # The custom thumbnail (CLP-148b) is served from the same thumb_path, as before.
+    thumb = client.get(f"/media/clip/{clip_id}/1/thumb")
+    assert thumb.status_code == 200
+    assert thumb.headers["content-type"] == "image/jpeg"
+    assert thumb.content == STILL_JPEG
     assert isinstance(client, TestClient)

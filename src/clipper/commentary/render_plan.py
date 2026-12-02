@@ -362,6 +362,15 @@ def parse_voice(raw: str | bytes, *, runtime_s: float) -> VoiceTrack:
 # --- inputs -----------------------------------------------------------------------------------
 
 
+def parse_peaks(raw: Any) -> tuple[tuple[float, float], ...]:
+    """A candidate's stored `loudness_peaks` JSON as (t_s, lufs) pairs in clip time; none
+    when they cannot be read."""
+    try:
+        return tuple((float(p["t_s"]), float(p["lufs"])) for p in json.loads(raw or "[]"))
+    except (ValueError, TypeError, KeyError):
+        return ()
+
+
 @dataclass(frozen=True)
 class SourceWord:
     """A transcript word, in seconds from its clip's start."""
@@ -380,6 +389,9 @@ class ExcerptInput:
     login: str
     source_kind: str | None
     words: tuple[SourceWord, ...] = ()
+    peaks: tuple[tuple[float, float], ...] = ()
+    """The candidate's loudness peaks, (t_s, lufs) in clip time (`loudness_peaks`); the
+    thumbnail's background frame is the loudest one inside the excerpt (CLP-148b)."""
 
 
 @dataclass(frozen=True)

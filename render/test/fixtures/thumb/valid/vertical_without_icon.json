@@ -1,0 +1,12 @@
+{
+  "frame": "thumb/frame.jpg",
+  "orientation": "vertical",
+  "palette": {
+    "accent": "#8B3DFF",
+    "accent2": "#FFD400",
+    "ink": "#FFFFFF",
+    "name": "purple"
+  },
+  "schema_version": 1,
+  "text": "NO MASK?!"
+}

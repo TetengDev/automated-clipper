@@ -43,6 +43,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from clipper.edl import EDL, FPS, HEIGHT, WIDTH, frames, parse_edl
+from clipper.pipeline.common import StageTimeout
 from clipper.redact import redact
 
 log = logging.getLogger(__name__)
@@ -91,6 +92,17 @@ COMMENTARY_COMPOSITION_ID = "CommentaryShort"
 COMMENTARY_REMOTION_FLAGS = ("--offthreadvideo-cache-size-in-bytes=1073741824",)
 """Commentary renders only (render spike): several clips plus the narration overflow
 Remotion's default frame cache, and evicting it re-extracts frames (slow, flaky)."""
+THUMB_COMPOSITION_ID = "CommentaryThumb"
+THUMB_FRAME_TIMEOUT_S = 30.0
+"""The still's background frame: one keyframe-seek and one JPEG from a source clip."""
+DEFAULT_STILL_TIMEOUT_S = 120.0
+"""The thumbnail still: a second Chrome launch and bundle, one frame (CLP-148b). It takes
+11-13 s in the worker container, so 120 s is ample and keeps the stage's per-Short
+reserve small."""
+MAX_THUMB_BYTES = 2_000_000
+"""A still this size or larger is not used: YouTube's `thumbnails.set` takes at most 2 MB."""
+THUMB_JPEG_QUALITY = 90
+_JPEG_MAGIC = b"\xff\xd8\xff"
 COMMENTARY_TARGET_LUFS = -13.0
 COMMENTARY_MAX_TRUE_PEAK = -1.0
 COMMENTARY_LOUDNORM_TP = -1.8
@@ -106,6 +118,7 @@ the end of the file."""
 _VALIDATION_MARKERS = (
     "EdlValidationError: invalid clip props:",
     "CommentaryValidationError: invalid commentary props:",
+    "ThumbValidationError: invalid thumbnail props:",
 )
 _EBUR128_I = re.compile(r"I:\s+(-?(?:[\d.]+|inf)) LUFS")
 _EBUR128_PEAK = re.compile(r"Peak:\s+(-?(?:[\d.]+|inf)) dBFS")
@@ -288,19 +301,28 @@ def _run(
     timeout_s: float,
     env: Mapping[str, str],
     cwd: Path | None = None,
+    fail_level: int = logging.ERROR,
 ) -> subprocess.CompletedProcess[str]:
+    """Run one step; RenderError when it fails or times out, logged at `fail_level` (the
+    thumbnail still's steps log below WARNING: their caller warns once and goes on)."""
     log.info("render step %s: %s", step, " ".join(argv))
     try:
         proc = runner(list(argv), cwd=cwd, env=dict(env), timeout=timeout_s)
     except subprocess.TimeoutExpired as exc:
         tail = _tail(exc.stderr)
-        log.error("render step %s timed out after %ss\n%s", step, timeout_s, redact(tail))
+        log.log(fail_level, "render step %s timed out after %ss\n%s", step, timeout_s, redact(tail))
         raise RenderError(f"{step} timed out after {timeout_s:g}s", tail) from exc
     except OSError as exc:
         raise RenderError(f"{step} could not start: {exc}") from exc
     tail = _tail(proc.stderr)
     if proc.returncode != 0:
-        log.error("render step %s failed (exit %s)\n%s", step, proc.returncode, redact(tail))
+        log.log(
+            fail_level,
+            "render step %s failed (exit %s)\n%s",
+            step,
+            proc.returncode,
+            redact(tail),
+        )
         raise RenderError(f"{step} failed with exit code {proc.returncode}", tail)
     if tail:
         log.debug("render step %s stderr:\n%s", step, redact(tail))
@@ -429,6 +451,35 @@ def remotion_argv(
         argv.append(f"--concurrency={concurrency}")
     argv.extend(extra_flags)
     return argv
+
+
+def still_argv(
+    *,
+    node: str,
+    cli: Path,
+    entry: str,
+    output: Path,
+    props_file: Path,
+    public_dir: Path,
+    timeout_s: float,
+    composition: str = THUMB_COMPOSITION_ID,
+) -> list[str]:
+    """`remotion still`: one JPEG frame of a still composition (the Short's thumbnail)."""
+    return [
+        node,
+        str(cli),
+        "still",
+        entry,
+        composition,
+        str(output),
+        f"--props={props_file}",
+        f"--public-dir={public_dir}",
+        "--image-format=jpeg",
+        f"--jpeg-quality={THUMB_JPEG_QUALITY}",
+        "--bundle-cache=false",
+        f"--timeout={int(min(timeout_s, 120) * 1000)}",
+        "--log=info",
+    ]
 
 
 def loudnorm_measure_argv(ffmpeg: str, src: Path) -> list[str]:
@@ -584,13 +635,16 @@ def _remotion(
     timeout_s: float,
     env: Mapping[str, str],
     cwd: Path,
+    step: str = "remotion render",
+    fail_level: int = logging.ERROR,
 ) -> None:
     """Run the Remotion render. Props the composition rejects are an InvalidClipError:
-    validate.ts throws EdlValidationError("invalid clip props: <errors>") and
-    commentary/validate.ts CommentaryValidationError("invalid commentary props: <errors>"),
+    validate.ts throws EdlValidationError("invalid clip props: <errors>"),
+    commentary/validate.ts CommentaryValidationError("invalid commentary props: <errors>")
+    and commentary/thumbValidate.ts ThumbValidationError("invalid thumbnail props: ..."),
     each on one line."""
     try:
-        _run(runner, argv, step="remotion render", timeout_s=timeout_s, env=env, cwd=cwd)
+        _run(runner, argv, step=step, timeout_s=timeout_s, env=env, cwd=cwd, fail_level=fail_level)
     except RenderError as exc:
         for marker in _VALIDATION_MARKERS:
             line = next((ln for ln in exc.stderr_tail.splitlines() if marker in ln), None)
@@ -954,6 +1008,95 @@ def _public_target(public: Path, rel: str) -> Path:
     return public / path
 
 
+@dataclass(frozen=True)
+class ThumbStill:
+    """The custom thumbnail of a commentary Short (CLP-148b): the `CommentaryThumb` still
+    over one frame of a used clip."""
+
+    source: Path
+    """The clip file the background frame is cut from."""
+    at_s: float
+    """Where, in seconds of that file."""
+    frame: str
+    """The frame's public path, as `props` name it."""
+    props: Mapping[str, Any]
+    """The still's props (`clipper.commentary.thumb.ThumbProps`, validated)."""
+
+
+def _still_thumbnail(
+    runner: Runner,
+    thumb: ThumbStill,
+    dst: Path,
+    *,
+    work_dir: Path,
+    render_dir: Path,
+    entry: str,
+    cli: Path,
+    env: Mapping[str, str],
+    cap: Callable[[float], float],
+    node: str,
+    ffmpeg: str,
+) -> bool:
+    """Cut the background frame, render the `CommentaryThumb` still and put it at `dst`.
+    False, with one warning, when anything fails (a missing source, a step failing or
+    timing out, a still of MAX_THUMB_BYTES or more, a file that is not a JPEG): `dst`
+    keeps the frame grab. A thumbnail problem never fails the Short.
+
+    A spent stage budget is not a thumbnail problem: StageTimeout from `cap` is raised, so
+    the stage defers the Short instead of finishing it with a frame grab and then running
+    out at the gates. SystemExit (SIGTERM) and other BaseExceptions are raised too."""
+    public = work_dir / "public"
+    still = work_dir / "still.jpg"
+    try:
+        if not thumb.source.is_file():
+            raise RenderError(f"input not found: {thumb.source}")
+        frame = _public_target(public, thumb.frame)
+        frame.parent.mkdir(parents=True, exist_ok=True)
+        _run(
+            runner,
+            thumbnail_argv(ffmpeg, thumb.source, frame, thumb.at_s),
+            step="thumbnail frame",
+            timeout_s=cap(THUMB_FRAME_TIMEOUT_S),
+            env=env,
+            fail_level=logging.INFO,
+        )
+        props_file = work_dir / "thumb_props.json"
+        _write_json(props_file, dict(thumb.props))
+        timeout_s = cap(DEFAULT_STILL_TIMEOUT_S)
+        _remotion(
+            runner,
+            still_argv(
+                node=node,
+                cli=cli,
+                entry=entry,
+                output=still,
+                props_file=props_file,
+                public_dir=public,
+                timeout_s=timeout_s,
+            ),
+            timeout_s=timeout_s,
+            env=env,
+            cwd=render_dir,
+            step="remotion still",
+            fail_level=logging.INFO,
+        )
+        size = still.stat().st_size
+        if size >= MAX_THUMB_BYTES:
+            raise RenderError(f"the still is {size} bytes (the limit is under 2 MB)")
+        with still.open("rb") as fh:
+            if fh.read(len(_JPEG_MAGIC)) != _JPEG_MAGIC:
+                raise RenderError("the still is not a JPEG")
+        os.replace(still, dst)
+    except StageTimeout:
+        raise
+    except Exception as exc:  # never BaseException: SIGTERM (SystemExit) still stops us
+        lines = str(exc).splitlines()
+        reason = redact(lines[0] if lines else type(exc).__name__)
+        log.warning("custom thumbnail failed, keeping the frame grab: %s", reason)
+        return False
+    return True
+
+
 def stage_commentary(
     props: Mapping[str, Any],
     out_dir: Path,
@@ -964,6 +1107,7 @@ def stage_commentary(
     write_public: Callable[[Path], object] | None = None,
     sidecar_extra: Mapping[str, Any] | None = None,
     thumbnail_at_s: float = 1.0,
+    thumb: ThumbStill | None = None,
     runner: Runner = run_process,
     timeout_s: float = DEFAULT_RENDER_TIMEOUT_S,
     ffmpeg_timeout_s: float = DEFAULT_FFMPEG_TIMEOUT_S,
@@ -986,9 +1130,15 @@ def stage_commentary(
     holds the summary `edl` (what campaigns, posting and the review page read) and
     `sidecar_extra` (the full props under `commentary`).
 
+    The thumbnail is a frame grab of the master at `thumbnail_at_s`. With `thumb`
+    (CLP-148b), the `CommentaryThumb` still then replaces it, rendered after the video in
+    the same process, never beside it; if the still fails the frame grab stays
+    (`_still_thumbnail`). The sidecar's `thumbnail` says which one it is.
+
     `step_timeout(wanted_s)` caps each step's timeout (each pre-cut, the render, the
-    finalize budget, the thumbnail) to the caller's stage budget, asked just before the
-    step; it may raise to stop the render when that budget is spent.
+    finalize budget, the thumbnail, the still's frame and the still) to the caller's stage
+    budget, asked just before the step; it may raise (StageTimeout) to stop the render
+    when that budget is spent, the still's steps included.
     """
     cap = step_timeout or (lambda wanted_s: wanted_s)
     if not _BASENAME.fullmatch(basename):
@@ -1010,7 +1160,7 @@ def stage_commentary(
     staged_thumb = work_dir / "thumb.jpg"
     staged_sidecar = work_dir / "sidecar.json"
     video = out_dir / f"{basename}.mp4"
-    thumb = out_dir / f"{basename}.jpg"
+    thumb_path = out_dir / f"{basename}.jpg"
     sidecar = out_dir / f"{basename}.json"
     duration_s = float(props["duration_s"])
 
@@ -1067,6 +1217,10 @@ def stage_commentary(
                 timeout_s=cap(ffmpeg_timeout_s),
                 env=env,
             )
+            still = thumb is not None and _still_thumbnail(
+                runner, thumb, staged_thumb, work_dir=work_dir, render_dir=render_dir,
+                entry=entry, cli=cli, env=env, cap=cap, node=node, ffmpeg=ffmpeg,
+            )  # fmt: skip
             render_seconds = time.monotonic() - started
             _write_json(
                 staged_sidecar,
@@ -1074,12 +1228,16 @@ def stage_commentary(
                     "sidecar_version": 1,
                     "rendered_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     "composition": COMMENTARY_COMPOSITION_ID,
+                    "thumbnail": {
+                        "made_by": "still" if still else "frame_grab",
+                        "props": dict(thumb.props) if thumb is not None and still else None,
+                    },
                     "width": WIDTH,
                     "height": HEIGHT,
                     "fps": FPS,
                     "duration_s": duration_s,
                     "duration_in_frames": round(duration_s * FPS),
-                    "files": {"video": video.name, "thumbnail": thumb.name},
+                    "files": {"video": video.name, "thumbnail": thumb_path.name},
                     "loudness": {
                         "target_lufs": COMMENTARY_TARGET_LUFS,
                         "max_true_peak": COMMENTARY_MAX_TRUE_PEAK,
@@ -1104,7 +1262,7 @@ def stage_commentary(
         return StagedClip(
             result=RenderResult(
                 video_path=video,
-                thumbnail_path=thumb,
+                thumbnail_path=thumb_path,
                 sidecar_path=sidecar,
                 duration_s=duration_s,
                 render_seconds=render_seconds,
@@ -1112,5 +1270,5 @@ def stage_commentary(
             video=staged_video,
             work_dir=work_dir,
             # Sidecar last: it implies a complete set.
-            moves=((staged_thumb, thumb), (staged_video, video), (staged_sidecar, sidecar)),
+            moves=((staged_thumb, thumb_path), (staged_video, video), (staged_sidecar, sidecar)),
         )

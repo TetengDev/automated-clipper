@@ -37,6 +37,10 @@ JSON `{"stories": [...]}`, best story first. Each story is one Short:
 - `hashtags`: 3–5 hashtags.
 - `format`: `hook_type`, `structure` and `topic` (2–4 words, lower case, for example
   "police chase").
+- `thumb_text`: the big words on the Short's thumbnail, 2–4 words and
+  at most 24 characters in all (for example "FIVE COPS BEHIND"). Say the moment, not the
+  channel; the same rules on names and swear words apply. Words off these rules are
+  ignored and the thumbnail uses the start of the hook.
 
 ## Clips first (stories that break these are dropped)
 

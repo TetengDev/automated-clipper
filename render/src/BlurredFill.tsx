@@ -7,12 +7,13 @@ import { AbsoluteFill, OffthreadVideo, type VolumeProp } from "remotion";
 import { BACKDROP_BLUR_PX, BACKDROP_OVERSCAN, BACKDROP_SCALE } from "./backdrop";
 import { HEIGHT, WIDTH } from "./types";
 
-/** The muted, blurred, darkened copy that fills the whole frame. */
-export const BlurredBackdrop: React.FC<{ src: string; trimBefore: number; brightness?: number }> = ({
-  src,
-  trimBefore,
-  brightness = 0.6,
-}) => {
+/** The CSS filter of the backdrop copy. */
+export const backdropFilter = (brightness: number): string =>
+  `blur(${BACKDROP_BLUR_PX}px) brightness(${brightness}) saturate(1.2)`;
+
+/** The small box the backdrop copy is drawn in, scaled up past every edge of the frame.
+ * Its child (a video or, in the thumbnail still, an image) fills it with `backdropFilter`. */
+export const BackdropBox: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const w = WIDTH / BACKDROP_SCALE;
   const h = HEIGHT / BACKDROP_SCALE;
   return (
@@ -27,6 +28,19 @@ export const BlurredBackdrop: React.FC<{ src: string; trimBefore: number; bright
         transformOrigin: "50% 50%",
       }}
     >
+      {children}
+    </div>
+  );
+};
+
+/** The muted, blurred, darkened copy that fills the whole frame. */
+export const BlurredBackdrop: React.FC<{ src: string; trimBefore: number; brightness?: number }> = ({
+  src,
+  trimBefore,
+  brightness = 0.6,
+}) => {
+  return (
+    <BackdropBox>
       <OffthreadVideo
         src={src}
         trimBefore={trimBefore}
@@ -35,10 +49,10 @@ export const BlurredBackdrop: React.FC<{ src: string; trimBefore: number; bright
           width: "100%",
           height: "100%",
           objectFit: "cover",
-          filter: `blur(${BACKDROP_BLUR_PX}px) brightness(${brightness}) saturate(1.2)`,
+          filter: backdropFilter(brightness),
         }}
       />
-    </div>
+    </BackdropBox>
   );
 };
 

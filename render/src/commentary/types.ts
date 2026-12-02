@@ -64,3 +64,18 @@ export type CommentaryProps = {
   end_card: EndCardProps | null;
   progress_bar: boolean;
 };
+
+/** Props of the `CommentaryThumb` still (CLP-148b): mirror of
+ * clipper.commentary.thumb.ThumbProps (../../schema/commentary_thumb.schema.json). */
+export type ThumbProps = {
+  schema_version: 1;
+  /** The background frame, a still image in the public dir. */
+  frame: string;
+  /** vertical: full-frame; landscape: in the window over a blurred copy (as the Short). */
+  orientation: "vertical" | "landscape";
+  /** 2-4 words, at most 24 characters. */
+  text: string;
+  palette: Palette;
+  /** The channel icon in the public dir; null shows none. */
+  icon: string | null;
+};

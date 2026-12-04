@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from collections.abc import Iterator
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
@@ -38,6 +39,7 @@ from clipper.posting.youtube import (
     API_URL,
     CATEGORY_ENTERTAINMENT,
     LEAD_TIME,
+    THUMBNAIL_URL,
     TOKEN_URL,
     UPLOAD_URL,
     OAuthClient,
@@ -45,6 +47,7 @@ from clipper.posting.youtube import (
     idempotency_tag,
     next_quota_reset,
     video_resource,
+    youtube_limit_problems,
 )
 
 FIXTURES = json.loads(
@@ -128,9 +131,11 @@ def publisher(
     client: OAuthClient | None = None,
     sleeps: list[float] | None = None,
     chunk_size: int = CHUNK,
+    **extra: Any,
 ) -> YouTubePublisher:
     slept = sleeps if sleeps is not None else []
     return YouTubePublisher(
+        **extra,
         account_ids=accounts,
         client=client
         or OAuthClient(
@@ -1031,29 +1036,56 @@ def test_no_youtube_accounts_means_no_youtube_publisher() -> None:
     assert build_publishers(_accounts(("tt_main", "tiktok", True)), Secrets()) == {}
 
 
-def _commentary(account_id: str) -> Account:
+def _commentary(account_id: str, *, enabled: bool = True) -> Account:
     return Account.model_construct(
-        id=account_id, platform="youtube", content="commentary", enabled=True
+        id=account_id,
+        platform="youtube",
+        content="commentary",
+        enabled=enabled,
+        channel_id="UCcMYw3Ae2crqXE2yzFBSUig",
     )
 
 
-def test_commentary_accounts_get_no_youtube_clip_publisher() -> None:
-    """A commentary channel never gets a clip (CLP-142): looking up clip uploads on it is
-    pointless, and its missing token would defer every clip account's lookup."""
+def test_enabled_commentary_accounts_are_registered_on_the_youtube_publisher() -> None:
+    """CLP-149: an approved commentary Short is uploaded to its own channel, so its
+    account is one the YouTube publisher posts to, marked as commentary, with its
+    channel_id for the ownership check."""
     accounts = _accounts(("yt_main", "youtube", True))
+    accounts.accounts.append(_commentary("random_gaming_yt"))
+    accounts.accounts.append(_commentary("off_gaming_yt", enabled=False))
+
+    yt = build_publishers(accounts, Secrets())["youtube"]
+
+    assert isinstance(yt, YouTubePublisher)
+    assert yt.account_ids == ("yt_main", "random_gaming_yt")
+    assert yt.commentary_ids == frozenset({"random_gaming_yt"})
+    assert yt.channel_ids == {"random_gaming_yt": "UCcMYw3Ae2crqXE2yzFBSUig"}
+
+
+def test_only_commentary_youtube_accounts_still_get_a_youtube_publisher() -> None:
+    accounts = _accounts(("yt_off", "youtube", False))
     accounts.accounts.append(_commentary("random_gaming_yt"))
 
     yt = build_publishers(accounts, Secrets())["youtube"]
 
     assert isinstance(yt, YouTubePublisher)
-    assert yt.account_ids == ("yt_main",)
+    assert yt.account_ids == ("random_gaming_yt",)
 
 
-def test_only_commentary_youtube_accounts_means_no_youtube_publisher() -> None:
-    accounts = _accounts(("yt_off", "youtube", False))
-    accounts.accounts.append(_commentary("random_gaming_yt"))
+def test_a_clips_account_channel_id_is_checked_too() -> None:
+    accounts = AccountsConfig.model_construct(
+        accounts=[
+            Account.model_construct(
+                id="yt_main", platform="youtube", enabled=True, channel_id=RG_CHANNEL
+            )
+        ]
+    )
 
-    assert "youtube" not in build_publishers(accounts, Secrets())
+    yt = build_publishers(accounts, Secrets())["youtube"]
+
+    assert isinstance(yt, YouTubePublisher)
+    assert yt.channel_ids == {"yt_main": RG_CHANNEL}
+    assert yt.commentary_ids == frozenset()
 
 
 def test_refresh_tokens_are_read_from_the_account_secrets(
@@ -1141,3 +1173,643 @@ def test_publishers_are_off_when_accounts_yaml_is_invalid(
     with caplog.at_level(logging.ERROR):
         assert cli._publishers(config_file, load_config(config_file)) == {}
     assert "posting is off" in caplog.text
+
+
+# --- CLP-149: commentary accounts -----------------------------------------------------------
+
+RG = "rg_yt"
+RG_CHANNEL = "UCrecordedChannel000000"
+"""The channel `channels_mine` in the fixture answers with."""
+
+
+def commentary_publisher(clock: Clock, **extra: Any) -> YouTubePublisher:
+    extra.setdefault("channel_ids", {RG: RG_CHANNEL})
+    extra.setdefault("tokens", Tokens(rg_yt="1//rg-refresh-token-value"))
+    return publisher(clock, accounts=("yt_main", RG), commentary_ids=(RG,), **extra)
+
+
+def test_a_commentary_upload_carries_the_studio_details() -> None:
+    body = video_resource(make_post(account=RG), META, now=T0, commentary=True)
+
+    assert body["snippet"]["categoryId"] == "20"  # Gaming
+    assert body["snippet"]["defaultLanguage"] == "en"
+    assert body["snippet"]["defaultAudioLanguage"] == "en"
+    assert body["status"] == {
+        "privacyStatus": "private",
+        "publishAt": "2027-01-15T03:00:00Z",
+        "selfDeclaredMadeForKids": False,
+        "containsSyntheticMedia": False,
+        "license": "youtube",
+        "embeddable": True,
+        "publicStatsViewable": True,
+    }
+
+
+def test_a_clip_account_upload_body_is_unchanged_by_commentary() -> None:
+    assert video_resource(make_post(), META, now=T0) == {
+        "snippet": {
+            "title": "Chair falls",
+            "description": "He did not see it coming\n\n#funny #fail #mrbeast",
+            "tags": [idempotency_tag(KEY)],
+            "categoryId": CATEGORY_ENTERTAINMENT,
+        },
+        "status": {
+            "privacyStatus": "private",
+            "publishAt": "2027-01-15T03:00:00Z",
+            "selfDeclaredMadeForKids": False,
+            "containsSyntheticMedia": False,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("meta", "problem"),
+    [
+        (PostMetadata(title="x" * 101, caption="c"), "title is 101 characters"),
+        (PostMetadata(title="A <b> title", caption="c"), "title contains < or >"),
+        (PostMetadata(title="t", caption="Grab it -> now"), "description contains < or >"),
+        # Under 5000 characters but over 5000 bytes: YouTube counts bytes.
+        (PostMetadata(title="t", caption="é" * 2600), "description is 5200 bytes"),
+    ],
+    ids=["long-title", "angle-title", "angle-description", "description-bytes"],
+)
+def test_a_commentary_post_over_a_youtube_limit_is_rejected_not_cut(
+    meta: PostMetadata, problem: str
+) -> None:
+    with pytest.raises(PublishRejected, match=problem):
+        video_resource(make_post(account=RG), meta, now=T0, commentary=True)
+
+
+def test_a_commentary_title_of_exactly_100_characters_goes_up_whole() -> None:
+    meta = PostMetadata(title="x" * 100, caption="é" * 2500)
+
+    snippet = video_resource(make_post(account=RG), meta, now=T0, commentary=True)["snippet"]
+
+    assert snippet["title"] == "x" * 100
+    assert snippet["description"] == "é" * 2500
+
+
+def test_youtube_limits_count_tags_as_youtube_does() -> None:
+    """Tags at most 500 characters in all: commas between tags count, and a tag with a
+    space counts its quotes too."""
+    fits = ["a" * 249, "b" * 250]  # 249 + 1 comma + 250
+    over = ["a b" * 83, "c" * 249]  # 249 + 2 quotes + 1 comma + 249
+
+    assert youtube_limit_problems("t", "d", fits) == []
+    assert youtube_limit_problems("t", "d", over) == ["tags are 501 characters, at most 500"]
+
+
+def test_a_commentary_post_over_a_limit_uploads_nothing(
+    clock: Clock, video: Path, google: respx.MockRouter
+) -> None:
+    meta = PostMetadata(title="x" * 150, caption="c")
+
+    with pytest.raises(PublishRejected, match="title is 150 characters, at most 100"):
+        commentary_publisher(clock).publish(make_post(account=RG), video, meta)
+
+    assert not google.calls
+
+
+def test_a_clip_account_title_is_still_cut_as_before(clock: Clock) -> None:
+    """Clip accounts keep the pre-CLP-149 behaviour (see the CLP-149a report)."""
+    meta = PostMetadata(title="y" * 150, caption="c")
+
+    title = video_resource(make_post(), meta, now=T0)["snippet"]["title"]
+
+    assert len(title) == 100 and title.endswith("…")
+
+
+def ok_channels(router: respx.MockRouter, body: dict[str, Any] | None = None) -> respx.Route:
+    return router.get(f"{API_URL}/channels").mock(
+        return_value=httpx.Response(200, json=body or FIXTURES["channels_mine"])
+    )
+
+
+def test_an_upload_first_checks_the_token_belongs_to_the_accounts_channel(
+    clock: Clock, video: Path, google: respx.MockRouter
+) -> None:
+    ok_token(google)
+    channels = ok_channels(google)
+    session = ok_session(google)
+    ok_upload(google)
+
+    result = commentary_publisher(clock).publish(make_post(account=RG), video, META)
+
+    assert result.external_id == "Ks-_Mh1QhMc"
+    asked = channels.calls.last.request
+    assert asked.url.params["mine"] == "true"
+    assert asked.headers["Authorization"] == f"Bearer {ACCESS}"
+    assert channels.call_count == 1
+    assert session.call_count == 1
+
+
+def test_a_token_for_another_channel_pauses_the_account_and_uploads_nothing(
+    clock: Clock, video: Path, google: respx.MockRouter
+) -> None:
+    ok_token(google)
+    channels = ok_channels(google, {"items": [{"id": "UCX6OQ3DkcsbYNE6H8uQQuVA"}]})
+    session = ok_session(google)
+    yt = commentary_publisher(clock, channel_ids={RG: "UCcMYw3Ae2crqXE2yzFBSUig"})
+
+    with pytest.raises(PublishDeferred) as first:
+        yt.publish(make_post(account=RG), video, META)
+
+    assert first.value.until == T0 + timedelta(hours=1)
+    assert first.value.alert is not None
+    assert "rg_yt is paused" in first.value.alert
+    assert "UCX6OQ3DkcsbYNE6H8uQQuVA" in first.value.alert
+    assert "UCcMYw3Ae2crqXE2yzFBSUig" in first.value.alert
+    assert "rg_yt paused" in first.value.reason
+    assert session.call_count == 0
+    # Paused like a rejected token: no second alert, nothing asked of Google again.
+    with pytest.raises(PublishDeferred) as second:
+        yt.publish(make_post(account=RG), video, META)
+    assert second.value.alert is None
+    assert channels.call_count == 1
+    assert session.call_count == 0
+
+
+def test_a_token_with_no_channel_is_a_mismatch(
+    clock: Clock, video: Path, google: respx.MockRouter
+) -> None:
+    ok_token(google)
+    ok_channels(google, {"kind": "youtube#channelListResponse", "items": []})
+    session = ok_session(google)
+
+    with pytest.raises(PublishDeferred) as deferred:
+        commentary_publisher(clock).publish(make_post(account=RG), video, META)
+
+    assert deferred.value.alert is not None and "no YouTube channel" in deferred.value.alert
+    assert session.call_count == 0
+
+
+def test_a_new_refresh_token_lifts_a_channel_mismatch_pause(
+    clock: Clock, video: Path, google: respx.MockRouter
+) -> None:
+    tokens = Tokens(rg_yt="1//wrong-channel-token")
+    ok_token(google)
+    google.get(f"{API_URL}/channels").mock(
+        side_effect=[
+            httpx.Response(200, json={"items": [{"id": "UCsomeOtherChannel00000"}]}),
+            httpx.Response(200, json=FIXTURES["channels_mine"]),
+        ]
+    )
+    ok_session(google)
+    ok_upload(google)
+    yt = commentary_publisher(clock, tokens=tokens)
+    with pytest.raises(PublishDeferred):
+        yt.publish(make_post(account=RG), video, META)
+
+    tokens.tokens[RG] = "1//right-channel-token"
+
+    assert yt.publish(make_post(account=RG), video, META).external_id == "Ks-_Mh1QhMc"
+
+
+def test_the_channel_is_checked_once_per_access_token(
+    clock: Clock, video: Path, google: respx.MockRouter
+) -> None:
+    token = ok_token(google)
+    channels = ok_channels(google)
+    ok_session(google)
+    ok_upload(google)
+    yt = commentary_publisher(clock)
+
+    yt.publish(make_post(account=RG), video, META)
+    yt.publish(make_post(account=RG), video, META)
+    assert (token.call_count, channels.call_count) == (1, 1)
+
+    clock.now += timedelta(hours=1)  # the access token has expired
+    yt.publish(make_post(account=RG, at=clock.now + timedelta(hours=2)), video, META)
+    assert (token.call_count, channels.call_count) == (2, 2)
+
+
+def test_lookup_reuses_the_channel_list_of_the_ownership_check(
+    clock: Clock, video: Path, google: respx.MockRouter
+) -> None:
+    ok_token(google)
+    channels, _, _ = mock_lookup(google)
+    ok_session(google)
+    ok_upload(google)
+    yt = publisher(
+        clock,
+        accounts=(RG,),
+        tokens=Tokens(rg_yt="1//rg-refresh-token-value"),
+        commentary_ids=(RG,),
+        channel_ids={RG: RG_CHANNEL},
+    )
+    yt.publish(make_post(account=RG), video, META)
+
+    found = yt.lookup(KEY)
+
+    assert found is not None
+    assert channels.call_count == 1
+
+
+def test_a_channel_check_that_fails_uploads_nothing(
+    clock: Clock, video: Path, google: respx.MockRouter
+) -> None:
+    ok_token(google)
+    google.get(f"{API_URL}/channels").mock(
+        return_value=httpx.Response(403, json=FIXTURES["error_unauthorized"])
+    )
+    session = ok_session(google)
+
+    with pytest.raises(Exception, match="channels.list failed"):
+        commentary_publisher(clock).publish(make_post(account=RG), video, META)
+
+    assert session.call_count == 0
+
+
+def test_a_channel_check_out_of_quota_defers(
+    clock: Clock, video: Path, google: respx.MockRouter
+) -> None:
+    ok_token(google)
+    google.get(f"{API_URL}/channels").mock(
+        return_value=httpx.Response(403, json=FIXTURES["error_quota_exceeded"])
+    )
+    session = ok_session(google)
+
+    with pytest.raises(PublishDeferred, match="quotaExceeded"):
+        commentary_publisher(clock).publish(make_post(account=RG), video, META)
+
+    assert session.call_count == 0
+
+
+def test_an_account_without_a_channel_id_is_not_checked(
+    clock: Clock, video: Path, google: respx.MockRouter
+) -> None:
+    ok_token(google)
+    channels = ok_channels(google)
+    ok_session(google)
+    ok_upload(google)
+
+    publisher(clock).publish(make_post(), video, META)
+
+    assert channels.call_count == 0
+
+
+# --- CLP-149: the custom thumbnail ----------------------------------------------------------
+
+VIDEO_ID = "Ks-_Mh1QhMc"
+STUDIO_LINK = f"https://studio.youtube.com/video/{VIDEO_ID}/edit"
+JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF" + b"j" * 500
+
+
+@pytest.fixture
+def thumb(tmp_path: Path) -> Path:
+    path = tmp_path / "clip.jpg"
+    path.write_bytes(JPEG)
+    return path
+
+
+def test_a_commentary_shorts_thumbnail_is_sent_with_thumbnails_set(
+    clock: Clock, thumb: Path, google: respx.MockRouter
+) -> None:
+    ok_token(google)
+    route = google.post(THUMBNAIL_URL).mock(return_value=httpx.Response(200, json={"items": []}))
+
+    outcome = commentary_publisher(clock).set_thumbnail(make_post(account=RG), VIDEO_ID, thumb)
+
+    assert outcome is not None
+    assert (outcome.status, outcome.reason, outcome.alert) == ("set", None, None)
+    sent = route.calls.last.request
+    assert THUMBNAIL_URL == "https://www.googleapis.com/upload/youtube/v3/thumbnails/set"
+    assert sent.url.params["videoId"] == VIDEO_ID
+    assert sent.headers["Content-Type"] == "image/jpeg"
+    assert sent.headers["Authorization"] == f"Bearer {ACCESS}"
+    assert sent.content == JPEG
+
+
+def test_a_clip_account_takes_no_custom_thumbnail(
+    clock: Clock, thumb: Path, google: respx.MockRouter
+) -> None:
+    assert commentary_publisher(clock).set_thumbnail(make_post(), VIDEO_ID, thumb) is None
+    assert not google.calls
+
+
+def test_no_thumbnail_file_is_none_and_sends_nothing(
+    clock: Clock, google: respx.MockRouter
+) -> None:
+    outcome = commentary_publisher(clock).set_thumbnail(make_post(account=RG), VIDEO_ID, None)
+
+    assert outcome is not None and (outcome.status, outcome.alert) == ("none", None)
+    assert not google.calls
+
+
+def test_a_refused_thumbnail_fails_with_a_studio_link_to_set_it_by_hand(
+    clock: Clock, thumb: Path, google: respx.MockRouter
+) -> None:
+    ok_token(google)
+    body = {
+        "error": {
+            "code": 403,
+            "message": "The authenticated user doesn't have permissions to set thumbnails.",
+            "errors": [{"reason": "forbidden"}],
+        }
+    }
+    google.post(THUMBNAIL_URL).mock(return_value=httpx.Response(403, json=body))
+
+    outcome = commentary_publisher(clock).set_thumbnail(make_post(account=RG), VIDEO_ID, thumb)
+
+    assert outcome is not None
+    assert (outcome.status, outcome.reason) == ("failed", "HTTP 403 forbidden")
+    assert outcome.alert is not None
+    assert STUDIO_LINK in outcome.alert
+    assert "rg_yt" in outcome.alert
+    assert ACCESS not in outcome.alert and REFRESH not in outcome.alert
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (b"\xff\xd8\xff" + b"x" * (2 * 1024 * 1024), "the thumbnail is 2 MB or larger"),
+        (b"\x89PNG\r\n\x1a\n" + b"x" * 100, "the thumbnail is not a JPEG"),
+    ],
+    ids=["too-big", "not-jpeg"],
+)
+def test_a_thumbnail_youtube_would_refuse_is_failed_without_a_call(
+    clock: Clock, tmp_path: Path, google: respx.MockRouter, content: bytes, reason: str
+) -> None:
+    image = tmp_path / "clip.jpg"
+    image.write_bytes(content)
+
+    outcome = commentary_publisher(clock).set_thumbnail(make_post(account=RG), VIDEO_ID, image)
+
+    assert outcome is not None and (outcome.status, outcome.reason) == ("failed", reason)
+    assert outcome.alert is not None and STUDIO_LINK in outcome.alert
+    assert not google.calls
+
+
+def test_a_dropped_connection_while_setting_the_thumbnail_is_a_failure(
+    clock: Clock, thumb: Path, google: respx.MockRouter
+) -> None:
+    ok_token(google)
+    google.post(THUMBNAIL_URL).mock(side_effect=httpx.ConnectError("reset"))
+
+    outcome = commentary_publisher(clock).set_thumbnail(make_post(account=RG), VIDEO_ID, thumb)
+
+    assert outcome is not None and (outcome.status, outcome.reason) == ("failed", "ConnectError")
+
+
+def test_a_paused_accounts_thumbnail_is_a_failure_not_a_deferral(
+    clock: Clock, thumb: Path, google: respx.MockRouter
+) -> None:
+    google.post(TOKEN_URL).mock(
+        return_value=httpx.Response(400, json=FIXTURES["token_invalid_grant"])
+    )
+
+    outcome = commentary_publisher(clock).set_thumbnail(make_post(account=RG), VIDEO_ID, thumb)
+
+    assert outcome is not None and outcome.status == "failed"
+    assert outcome.reason is not None and "paused" in outcome.reason
+
+
+def test_an_unexpected_video_id_gets_no_thumbnail_call(
+    clock: Clock, thumb: Path, google: respx.MockRouter
+) -> None:
+    outcome = commentary_publisher(clock).set_thumbnail(make_post(account=RG), "../x?y", thumb)
+
+    assert outcome is not None and (outcome.status, outcome.reason) == (
+        "failed",
+        "unexpected video id",
+    )
+    assert outcome.alert is not None and "studio.youtube.com/video/" not in outcome.alert
+    assert not google.calls
+
+
+def test_a_commentary_title_with_nothing_visible_is_rejected() -> None:
+    meta = PostMetadata(title="​​", caption="Caption")
+
+    with pytest.raises(PublishRejected, match="the title is empty"):
+        video_resource(make_post(account=RG), meta, now=T0, commentary=True)
+
+
+def test_a_channel_id_google_returns_oddly_is_not_quoted_in_the_alert(
+    clock: Clock, video: Path, google: respx.MockRouter
+) -> None:
+    ok_token(google)
+    ok_channels(google, {"items": [{"id": "UC<b>forged\nline"}]})
+
+    with pytest.raises(PublishDeferred) as deferred:
+        commentary_publisher(clock).publish(make_post(account=RG), video, META)
+
+    assert deferred.value.alert is not None
+    assert "another channel" in deferred.value.alert
+    assert "forged" not in deferred.value.alert
+
+
+def test_an_unreadable_thumbnail_is_a_failure(
+    clock: Clock, tmp_path: Path, google: respx.MockRouter
+) -> None:
+    outcome = commentary_publisher(clock).set_thumbnail(make_post(account=RG), VIDEO_ID, tmp_path)
+
+    assert outcome is not None
+    assert (outcome.status, outcome.reason) == ("failed", "the thumbnail is not a regular file")
+    assert not google.calls
+
+
+def test_a_channel_id_of_the_wrong_shape_is_not_quoted_in_the_alert(
+    clock: Clock, video: Path, google: respx.MockRouter
+) -> None:
+    """Only `UC` plus exactly 22 characters is quoted, as accounts.yaml requires."""
+    ok_token(google)
+    ok_channels(google, {"items": [{"id": "UCtooShort"}, {"id": "UC" + "a" * 23}]})
+
+    with pytest.raises(PublishDeferred) as deferred:
+        commentary_publisher(clock).publish(make_post(account=RG), video, META)
+
+    assert deferred.value.alert is not None
+    assert "another channel" in deferred.value.alert
+    assert "UCtooShort" not in deferred.value.alert
+
+
+def test_a_thumbnail_swapped_for_a_link_is_not_followed(
+    clock: Clock, tmp_path: Path, thumb: Path, google: respx.MockRouter
+) -> None:
+    link = tmp_path / "swapped.jpg"
+    link.symlink_to(thumb)
+
+    outcome = commentary_publisher(clock).set_thumbnail(make_post(account=RG), VIDEO_ID, link)
+
+    assert outcome is not None and outcome.status == "failed"
+    assert not google.calls
+
+
+def test_a_fifo_thumbnail_is_refused_without_blocking(
+    clock: Clock, tmp_path: Path, google: respx.MockRouter
+) -> None:
+    fifo = tmp_path / "pipe.jpg"
+    os.mkfifo(fifo)
+
+    outcome = commentary_publisher(clock).set_thumbnail(make_post(account=RG), VIDEO_ID, fifo)
+
+    assert outcome is not None
+    assert (outcome.status, outcome.reason) == ("failed", "the thumbnail is not a regular file")
+
+
+@pytest.mark.parametrize(
+    ("reasons", "expected"),
+    [
+        (["forbidden"], "HTTP 403 forbidden"),
+        (["d", "c", "b", "a"], "HTTP 403 a,b,c"),
+        (["bad reason <script>", "x" * 65], "HTTP 403 -"),
+        (["ok.reason_1", "with\nnewline"], "HTTP 403 ok.reason_1"),
+    ],
+    ids=["one", "capped-at-3", "none-plain", "only-plain-kept"],
+)
+def test_only_plain_google_reasons_reach_the_record_and_the_alert(
+    clock: Clock, thumb: Path, google: respx.MockRouter, reasons: list[str], expected: str
+) -> None:
+    ok_token(google)
+    body = {"error": {"code": 403, "errors": [{"reason": r} for r in reasons]}}
+    google.post(THUMBNAIL_URL).mock(return_value=httpx.Response(403, json=body))
+
+    outcome = commentary_publisher(clock).set_thumbnail(make_post(account=RG), VIDEO_ID, thumb)
+
+    assert outcome is not None and outcome.reason == expected
+    assert outcome.alert is not None and "<script>" not in outcome.alert
+
+
+@pytest.mark.parametrize(
+    ("hashtags", "problem"),
+    [
+        ([f"#tag{i}" for i in range(6)], "6 hashtags, at most 5"),
+        (["#gta6", "#not a tag"], "malformed hashtag '#not a tag'"),
+        (["#gta6", "#"], "malformed hashtag '#'"),
+    ],
+    ids=["six", "space", "empty"],
+)
+def test_commentary_hashtags_over_five_or_malformed_are_rejected_not_dropped(
+    hashtags: list[str], problem: str
+) -> None:
+    meta = PostMetadata(title="t", caption="c", hashtags=hashtags)
+
+    with pytest.raises(PublishRejected, match=problem):
+        video_resource(make_post(account=RG), meta, now=T0, commentary=True)
+
+
+def test_a_commentary_hashtag_already_in_the_caption_is_not_added_twice() -> None:
+    meta = PostMetadata(
+        title="t", caption="Big day for #GTA6, and #Kai.", hashtags=["#gta6", "#kai", "#heist"]
+    )
+
+    snippet = video_resource(make_post(account=RG), meta, now=T0, commentary=True)["snippet"]
+
+    assert snippet["description"] == "Big day for #GTA6, and #Kai.\n\n#heist"
+
+
+def test_a_longer_tag_in_the_caption_does_not_count_as_the_shorter_one() -> None:
+    meta = PostMetadata(title="t", caption="#gta6clips", hashtags=["#gta6"])
+
+    snippet = video_resource(make_post(account=RG), meta, now=T0, commentary=True)["snippet"]
+
+    assert snippet["description"] == "#gta6clips\n\n#gta6"
+
+
+def test_a_401_mid_channel_check_refreshes_and_the_upload_uses_the_new_token(
+    clock: Clock, video: Path, google: respx.MockRouter
+) -> None:
+    fresh = {**FIXTURES["token"], "access_token": "ya29.second-token"}
+    token = google.post(TOKEN_URL).mock(
+        side_effect=[httpx.Response(200, json=FIXTURES["token"]), httpx.Response(200, json=fresh)]
+    )
+    channels = google.get(f"{API_URL}/channels").mock(
+        side_effect=[
+            httpx.Response(401, json=FIXTURES["error_unauthorized"]),
+            httpx.Response(200, json=FIXTURES["channels_mine"]),
+        ]
+    )
+    session = ok_session(google)
+    ok_upload(google)
+    yt = commentary_publisher(clock)
+
+    yt.publish(make_post(account=RG), video, META)
+    yt.publish(make_post(account=RG), video, META)
+
+    assert token.call_count == 2
+    assert channels.call_count == 2  # the 401, then the retry; cached after that
+    assert channels.calls.last.request.headers["Authorization"] == "Bearer ya29.second-token"
+    assert session.calls.last.request.headers["Authorization"] == "Bearer ya29.second-token"
+
+
+def test_a_named_but_missing_commentary_thumbnail_fails_with_a_studio_link(
+    clock: Clock, google: respx.MockRouter
+) -> None:
+    problem = "the thumbnail file is missing or outside the media root"
+
+    outcome = commentary_publisher(clock).set_thumbnail(
+        make_post(account=RG), VIDEO_ID, None, problem
+    )
+
+    assert outcome is not None and (outcome.status, outcome.reason) == ("failed", problem)
+    assert outcome.alert is not None and STUDIO_LINK in outcome.alert
+    assert not google.calls
+
+
+def test_a_clip_accounts_missing_thumbnail_is_still_not_tried(clock: Clock) -> None:
+    yt = commentary_publisher(clock)
+
+    assert yt.set_thumbnail(make_post(), VIDEO_ID, None, "missing") is None
+
+
+def test_the_publisher_names_the_accounts_that_take_custom_thumbnails(clock: Clock) -> None:
+    yt = commentary_publisher(clock)
+
+    assert yt.thumbnail_accounts == frozenset({RG})
+    assert yt.thumbnail_edit_url(VIDEO_ID) == STUDIO_LINK
+
+
+# --- CLP-149 review: lookup searches only the post's own account ---------------------------
+
+
+def test_lookup_for_a_post_searches_only_its_own_account(
+    clock: Clock, google: respx.MockRouter
+) -> None:
+    """A commentary account with no refresh token sits next to the clip account; it is
+    never asked about, so it can never defer the clip post's lookup."""
+    token = ok_token(google)
+    channels, _, _ = mock_lookup(google)
+    yt = publisher(clock, accounts=(RG, "yt_main"), commentary_ids=(RG,))
+
+    found = yt.lookup_post(make_post())
+
+    assert found is not None and found.external_id == "Ks-_Mh1QhMc"
+    sent = [dict(httpx.QueryParams(c.request.content.decode())) for c in token.calls]
+    assert [form["refresh_token"] for form in sent] == [REFRESH]
+    assert channels.call_count == 1
+
+
+def test_lookup_for_a_post_is_not_deferred_by_another_accounts_channel_mismatch(
+    clock: Clock, video: Path, google: respx.MockRouter
+) -> None:
+    ok_token(google)
+    channels, _, _ = mock_lookup(google)
+    yt = commentary_publisher(clock, channel_ids={RG: "UCcMYw3Ae2crqXE2yzFBSUig"})
+    with pytest.raises(PublishDeferred):  # rg_yt is now paused: wrong channel
+        yt.publish(make_post(account=RG), video, META)
+
+    found = yt.lookup_post(make_post())
+
+    assert found is not None and found.external_id == "Ks-_Mh1QhMc"
+
+
+def test_lookup_for_a_post_on_its_own_paused_account_defers_naming_only_it(
+    clock: Clock, google: respx.MockRouter
+) -> None:
+    google.post(TOKEN_URL).mock(
+        return_value=httpx.Response(400, json=FIXTURES["token_invalid_grant"])
+    )
+    yt = commentary_publisher(clock)
+
+    with pytest.raises(PublishDeferred) as deferred:
+        yt.lookup_post(make_post(account=RG))
+
+    assert deferred.value.alert is not None and "rg_yt" in deferred.value.alert
+    assert "yt_main" not in deferred.value.alert and "yt_main" not in deferred.value.reason
+
+
+def test_lookup_for_a_post_of_an_unregistered_account_finds_nothing(
+    clock: Clock, google: respx.MockRouter
+) -> None:
+    assert publisher(clock).lookup_post(make_post(account="yt_gone")) is None
+    assert not google.calls

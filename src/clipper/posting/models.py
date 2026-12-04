@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 from clipper.jobs.models import from_iso
@@ -143,6 +143,13 @@ class Post:
     publish_at: datetime | None = None
     """The slot the post goes live at (CLP-115); `scheduled_at` is when it is next tried,
     which a deferral moves and this does not. None for a held post."""
+    thumbnail: str | None = None
+    """The custom thumbnail's outcome after the upload (CLP-149): `set`, `failed`,
+    `none` (no thumbnail file), or None (not tried)."""
+    thumbnail_error: str | None = None
+    """Why the thumbnail failed, in a few words for a human: an HTTP status with the API's
+    plain reason codes, an error type, or a file problem. Never a platform message or a
+    token. None unless `thumbnail` is `failed`."""
 
     @property
     def slot(self) -> datetime:
@@ -186,6 +193,8 @@ class Post:
             created_at=row["created_at"],
             campaign_id=row["campaign_id"],
             publish_at=from_iso(row["publish_at"]),
+            thumbnail=row["thumbnail"],
+            thumbnail_error=row["thumbnail_error"],
         )
 
 
@@ -204,6 +213,19 @@ class PostMetadata:
 class PublishResult:
     external_id: str
     url: str | None = None
+
+
+ThumbnailStatus = Literal["set", "failed", "none"]
+
+
+@dataclass(frozen=True)
+class ThumbnailResult:
+    """What became of a custom thumbnail (CLP-149). `reason` says why it failed, short and
+    without secrets; `alert`, when set, goes to a human once."""
+
+    status: ThumbnailStatus
+    reason: str | None = None
+    alert: str | None = None
 
 
 class PublishRejected(Exception):  # noqa: N818 - an outcome, not an error
@@ -254,6 +276,18 @@ class Publisher(Protocol):
     * `use_platform_refs(refs: PlatformRefs)` (CLP-122): the stage hands the publisher a
       store for the platform's id of an upload in progress, kept on the post, so `lookup`
       still finds the upload after a worker restart.
+    * `set_thumbnail(post, external_id, image: Path | None, problem: str | None)
+      -> ThumbnailResult | None` (CLP-149): once a post is recorded as posted, the stage
+      hands over the approved version's thumbnail, a file inside the media root. `image`
+      None with no `problem`: the version has none. A `problem`: one is named but is not
+      a file inside the media root. The publisher sets it on the upload or says why not;
+      None means the account takes no custom thumbnail. It never changes the post's
+      status. With it, `thumbnail_accounts: frozenset[str]` names the accounts it sets
+      thumbnails for (a later pass retries a post a crash left without an outcome) and
+      `thumbnail_edit_url(external_id) -> str | None` where a human sets one by hand.
+    * `lookup_post(post: Post) -> PublishResult | None` (CLP-149): `lookup` for one
+      post, searching only the post's own account, so another account being paused or
+      unreachable never defers it. The stage prefers it to `lookup` when present.
     """
 
     def publish(self, post: Post, video_path: Path, metadata: PostMetadata) -> PublishResult: ...

@@ -518,3 +518,147 @@ def test_publish_guard_holds_a_clip_for_an_account_that_turned_commentary(env: E
     problem = publish_problem(env.conn, post, accounts, {}, NOW)
 
     assert problem == "account tt_main posts commentary Shorts, not clips"
+
+
+# --- CLP-149: a commentary Short goes to its own commentary account only ------------------
+
+
+def commentary_short(env: Env, account_id: str = "rg_yt", **kwargs: object) -> int:
+    """An approved commentary Short of `account_id`'s daily job (`platform = 'commentary'`,
+    `creator = <account_id>`)."""
+    job = env.job(account_id, platform="commentary", item_id=f"{account_id}:2027-01-15")
+    kwargs.setdefault("video_path", f"commentary_{job}/clip_1_v1.mp4")
+    return env.clip(job, status="approved", **kwargs)  # type: ignore[arg-type]
+
+
+def commentary_account(account_id: str = "rg_yt", **kwargs: object) -> FakeAccount:
+    kwargs.setdefault("windows", ["00:00-23:59"])
+    return FakeAccount(
+        id=account_id,
+        platform="youtube",
+        creators=[],
+        timezone="America/New_York",
+        content="commentary",
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+def test_a_commentary_short_is_scheduled_only_on_its_own_commentary_account(env: Env) -> None:
+    clip_id = commentary_short(env, "rg_yt")
+    accounts = [
+        commentary_account("rg_yt"),
+        commentary_account("other_yt"),
+        # Clip accounts, even ones that (wrongly) name the commentary account as a creator.
+        FakeAccount(id="tt_main", creators=["MrBeast", "rg_yt"]),
+        FakeAccount(id="yt_clips", platform="youtube", creators=["rg_yt"]),
+        FakeAccount(id="ig_vyro", platform="instagram", creators=["rg_yt"], campaign="vyro"),
+    ]
+
+    created = schedule_for_clip(env.conn, clip_id, accounts, NOW)
+
+    assert [(p.account_id, p.platform, p.status) for p in created] == [
+        ("rg_yt", "youtube", PostStatus.SCHEDULED)
+    ]
+    assert created[0].campaign_id is None
+
+
+def test_a_commentary_short_is_never_scheduled_on_a_campaign_or_clip_account(env: Env) -> None:
+    clip_id = commentary_short(env, "rg_yt")
+    accounts = [
+        FakeAccount(id="yt_clips", platform="youtube", creators=["rg_yt"]),
+        FakeAccount(id="tt_vyro", creators=["rg_yt"], campaign="vyro"),
+    ]
+
+    assert schedule_for_clip(env.conn, clip_id, accounts, NOW) == []
+
+
+def test_a_disabled_commentary_account_gets_no_post(env: Env) -> None:
+    clip_id = commentary_short(env, "rg_yt")
+
+    created = schedule_for_clip(env.conn, clip_id, [commentary_account(enabled=False)], NOW)
+
+    assert created == []
+
+
+def test_a_creators_clip_never_goes_to_a_commentary_account_named_like_the_creator(
+    env: Env,
+) -> None:
+    clip_id = approved_clip(env, creator="rg_yt")
+
+    assert schedule_for_clip(env.conn, clip_id, [commentary_account("rg_yt")], NOW) == []
+
+
+def test_a_commentary_post_takes_the_accounts_next_slot_in_new_york(env: Env) -> None:
+    clip_id = commentary_short(env)
+    account = commentary_account(windows=["12:00-13:00", "15:00-16:00", "19:00-20:00"])
+
+    (post,) = schedule_for_clip(env.conn, clip_id, [account], NOW)
+
+    # NOW is 19:30 New York time on 2027-01-14: inside the evening window.
+    assert post.slot == datetime(2027, 1, 15, 0, 30, tzinfo=UTC)
+
+
+def test_the_publish_guard_lets_a_commentary_post_through_to_its_own_account(env: Env) -> None:
+    (post,) = schedule_for_clip(env.conn, commentary_short(env), [commentary_account()], NOW)
+
+    assert publish_problem(env.conn, post, {"rg_yt": commentary_account()}, {}, NOW) is None
+
+
+def test_the_publish_guard_holds_a_commentary_post_whose_account_turned_clips(env: Env) -> None:
+    (post,) = schedule_for_clip(env.conn, commentary_short(env), [commentary_account()], NOW)
+    accounts = {"rg_yt": FakeAccount(id="rg_yt", platform="youtube", creators=["rg_yt"])}
+
+    problem = publish_problem(env.conn, post, accounts, {}, NOW)
+
+    assert problem == "account rg_yt posts clips, not commentary Shorts"
+
+
+def test_recheck_releases_a_held_commentary_post_once_it_passes(env: Env) -> None:
+    """The commentary account id is no creator in creators.yaml, so the creator rule (an
+    unknown creator is sensitive) does not apply to it; only the stored flag does."""
+    clip_id = commentary_short(env, duration_s=200.0)
+    (held,) = schedule_for_clip(env.conn, clip_id, [commentary_account()], NOW)
+    assert held.status == PostStatus.HELD
+    env.conn.execute("UPDATE clip_versions SET duration_s = 40 WHERE clip_id = ?", (clip_id,))
+
+    result = recheck_held(env.conn, [commentary_account()], {}, NOW, is_sensitive=lambda _: True)
+
+    assert [p.id for p in result.released] == [held.id]
+
+
+def test_recheck_keeps_holding_a_commentary_post_flagged_sensitive(env: Env) -> None:
+    clip_id = commentary_short(env, duration_s=200.0)
+    (held,) = schedule_for_clip(env.conn, clip_id, [commentary_account()], NOW)
+    env.conn.execute(
+        "UPDATE clip_versions SET duration_s = 40, sensitive = 1 WHERE clip_id = ?", (clip_id,)
+    )
+
+    result = recheck_held(env.conn, [commentary_account()], {}, NOW, is_sensitive=lambda _: False)
+
+    assert result.released == []
+    assert result.still_held[0].error == f"clip {clip_id} is sensitive and is never auto-posted"
+
+
+def test_recheck_keeps_holding_a_commentary_post_whose_account_turned_clips(env: Env) -> None:
+    clip_id = commentary_short(env, duration_s=200.0)
+    schedule_for_clip(env.conn, clip_id, [commentary_account()], NOW)
+    env.conn.execute("UPDATE clip_versions SET duration_s = 40 WHERE clip_id = ?", (clip_id,))
+    turned = FakeAccount(id="rg_yt", platform="youtube", creators=["rg_yt"])
+
+    result = recheck_held(env.conn, [turned], {}, NOW, is_sensitive=lambda _: False)
+
+    assert result.still_held[0].error == "account rg_yt posts clips, not commentary Shorts"
+
+
+def test_a_commentary_title_with_angle_brackets_is_fitted_on_load_as_the_reviewer_saw_it(
+    env: Env,
+) -> None:
+    """Pins today's behaviour (see the CLP-149a report): stored text is fitted to each
+    platform when the version is loaded (`coerce_variants`), so the YouTube text the review
+    page shows, and the approval covers, has no `<` or `>`; the publisher's strict check
+    then has nothing to refuse."""
+    clip_id = commentary_short(env, title="Kai <3 GTA VI")
+
+    (post,) = schedule_for_clip(env.conn, clip_id, [commentary_account()], NOW)
+
+    assert repo.metadata_for(env.conn, post).title == "Kai 3 GTA VI"

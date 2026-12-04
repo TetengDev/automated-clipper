@@ -50,6 +50,7 @@ from clipper.metadata import build_post_metadata, preflight
 from clipper.pipeline.common import strip_control
 from clipper.posting import repo
 from clipper.posting.models import Post, PostConflict, PostMetadata, PostStatus
+from clipper.urls import COMMENTARY
 
 logger = logging.getLogger(__name__)
 
@@ -88,11 +89,27 @@ class AccountLike(Protocol):
     content: str  # "clips" | "commentary" (CLP-142)
 
 
-def _clip_problem(account: AccountLike) -> str | None:
-    """Why `account` takes no creator's clip, or None. A commentary account (CLP-142)
-    posts only its own Shorts; routing those to it lands with CLP-149."""
+def is_commentary(clip: ClipDetail) -> bool:
+    """A commentary Short (CLP-142): made by a commentary channel's daily job, whose
+    `creator` is the account id, not a creator from creators.yaml."""
+    return clip.platform == COMMENTARY
+
+
+def _route_problem(account: AccountLike, clip: ClipDetail) -> str | None:
+    """Why `account` never takes `clip`, or None. A commentary Short goes only to the
+    commentary account whose daily job made it (CLP-149); a creator's clip only to clips
+    accounts that list the creator. A campaign account is a clips account, so it never
+    gets a commentary Short."""
+    if is_commentary(clip):
+        if account.content != "commentary":
+            return f"account {account.id} posts clips, not commentary Shorts"
+        if account.id != clip.creator:
+            return f"clip {clip.id} is a commentary Short of account {clip.creator}"
+        return None
     if account.content != "clips":
         return f"account {account.id} posts commentary Shorts, not clips"
+    if clip.creator not in account.creators:
+        return f"account {account.id} no longer posts {clip.creator}"
     return None
 
 
@@ -311,14 +328,17 @@ def schedule_for_clip(
     campaigns: Mapping[str, Campaign] | None = None,
     media_root: Path | None = None,
 ) -> list[Post]:
-    """Create one post per enabled clips account whose creators include the clip's.
+    """Create one post per enabled clips account whose creators include the clip's, or,
+    for a commentary Short, one post on the enabled commentary account that made it
+    (CLP-149).
 
     Returns the posts created; an approved clip already scheduled on an account is left as
     it is, so calling this again is safe. Nothing is scheduled for a sensitive clip (its
     stored flag, or `sensitive=True` from the creator's rule), a clip that is not approved
     or exported, or one without a rendered video. An account is skipped when the same file
     is already scheduled, posted or held on its platform, or when it has no free slot. Each
-    skip is logged with its reason. A commentary account (CLP-142) never gets a clip.
+    skip is logged with its reason. A commentary account (CLP-142) never gets a creator's
+    clip, and a clips or campaign account never gets a commentary Short.
 
     A post for a campaign account (`campaigns` by id) whose clip or metadata breaks the
     brief is created `held` with the reasons in `error`, with or without a free slot; so is
@@ -340,11 +360,7 @@ def schedule_for_clip(
         logger.warning("clip %d has no rendered video; not scheduled for posting", clip_id)
         return []
     eligible = sorted(
-        (
-            a
-            for a in accounts
-            if a.enabled and _clip_problem(a) is None and clip.creator in a.creators
-        ),
+        (a for a in accounts if a.enabled and _route_problem(a, clip) is None),
         key=lambda a: a.id,
     )
     briefs = campaigns or {}
@@ -433,13 +449,13 @@ def _ineligible(
         return f"account {post.account_id} is no longer configured"
     if not account.enabled:
         return f"account {account.id} is disabled"
-    if (problem := _clip_problem(account)) is not None:
-        return problem
     if clip is None or clip.status not in SCHEDULABLE:
         return f"clip {post.clip_id} is no longer approved"
-    if clip.creator not in account.creators:
-        return f"account {account.id} no longer posts {clip.creator}"
-    if clip.current.sensitive or is_sensitive(clip.creator):
+    if (problem := _route_problem(account, clip)) is not None:
+        return problem
+    # A commentary Short's creator is its account id, not a creator with a rule.
+    creator_rule = not is_commentary(clip) and is_sensitive(clip.creator)
+    if clip.current.sensitive or creator_rule:
         return f"clip {clip.id} is sensitive and is never auto-posted"
     if not clip.current.video_path:
         return f"clip {clip.id} has no rendered video"
@@ -536,12 +552,15 @@ def publish_problem(
     account = accounts.get(post.account_id)
     if account is None:
         return f"account {post.account_id} is no longer configured"
-    if (problem := _clip_problem(account)) is not None:
-        return problem
     version = clips.get_version(conn, post.clip_id, post.clip_version)
     clip = clips.get_clip(conn, post.clip_id)
     if version is None or clip is None:
         return f"clip {post.clip_id} v{post.clip_version} is missing"
+    # A clips account that has since dropped the creator is not held here (as before
+    # CLP-149); a post on the wrong kind of account always is.
+    wrong_kind = is_commentary(clip) or account.content != "clips"
+    if wrong_kind and (problem := _route_problem(account, clip)) is not None:
+        return problem
     campaign_id, campaign = campaign_for(account, clip.creator, campaigns)
     if campaign_id != post.campaign_id:
         return (

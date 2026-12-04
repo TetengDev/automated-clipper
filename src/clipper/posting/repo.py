@@ -4,7 +4,8 @@ Every status change runs inside BEGIN IMMEDIATE, is conditional on the current s
 (and, for a worker's own claim, on its worker id), and writes an audit row to
 `clip_reviews` (action `post_scheduled`, `post_uploading`, `post_posted`, `post_failed`,
 `post_cancelled`, `post_rescheduled`, `post_held`, `post_released`, `post_deferred`,
-`post_slot_kept` or `post_repicked`), next to the clip's review history. Functions that
+`post_slot_kept`, `post_repicked`, or `post_thumbnail_set`, `_failed` or `_none` after a
+posted upload, CLP-149), next to the clip's review history. Functions that
 change state open their own transaction, except `insert_post`, which callers wrap (see
 `scheduler.schedule_for_clip`).
 
@@ -20,7 +21,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -46,6 +47,7 @@ from clipper.posting.models import (
     PostStatus,
     PublishResult,
     StoredRef,
+    ThumbnailStatus,
     can_transition,
 )
 
@@ -787,6 +789,47 @@ def mark_posted(
         done = _require(conn, post.id)
         _audit(conn, done, _action(PostStatus.POSTED), now, external_id=result.external_id)
     return done
+
+
+def posts_missing_thumbnail(
+    conn: sqlite3.Connection,
+    platform: str,
+    account_ids: Sequence[str],
+    *,
+    since: datetime,
+    until: datetime,
+    limit: int,
+) -> list[Post]:
+    """Posted posts of these accounts with no thumbnail outcome (CLP-149), posted in
+    [since, until), oldest first."""
+    if not account_ids:
+        return []
+    marks = ", ".join("?" * len(account_ids))
+    rows = conn.execute(
+        "SELECT * FROM posts WHERE status = ? AND platform = ? AND thumbnail IS NULL"  # noqa: S608 - placeholders only
+        f" AND account_id IN ({marks}) AND external_id IS NOT NULL"
+        " AND posted_at >= ? AND posted_at < ? ORDER BY posted_at, id LIMIT ?",
+        (str(PostStatus.POSTED), platform, *account_ids, to_iso(since), to_iso(until), limit),
+    ).fetchall()
+    return [Post.from_row(r) for r in rows]
+
+
+def record_thumbnail(
+    conn: sqlite3.Connection,
+    post: Post,
+    status: ThumbnailStatus,
+    reason: str | None,
+    now: datetime,
+) -> None:
+    """Store a posted Short's thumbnail outcome (CLP-149) with an audit row
+    (`post_thumbnail_<status>`). Only the thumbnail columns change, whatever else
+    happened to the post meanwhile."""
+    with transaction(conn):
+        conn.execute(
+            "UPDATE posts SET thumbnail = ?, thumbnail_error = ? WHERE id = ?",
+            (status, reason, post.id),
+        )
+        _audit(conn, post, f"post_thumbnail_{status}", now, error=reason)
 
 
 def record_failure(

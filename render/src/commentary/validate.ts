@@ -3,6 +3,8 @@
 // that JSON Schema cannot express. Keep `semanticErrors` in sync with it.
 import Ajv2020 from "ajv/dist/2020.js";
 import schema from "../../schema/commentary.schema.json";
+import { FPS } from "../types";
+import { toFrames } from "./timeline";
 import type { CommentaryProps } from "./types";
 
 const TOLERANCE_S = 1e-3;
@@ -71,6 +73,45 @@ const semanticErrors = (props: CommentaryProps): string[] => {
   if (props.hook !== null && props.hook.duration_s > props.duration_s) {
     errors.push("the hook must not outlast the Short");
   }
+  errors.push(...zoomErrors(props));
+  return errors;
+};
+
+/** Mirror of `CommentaryProps._check_zooms`: zooms in time order, apart, each inside one
+ * clip segment (on whole frames, as `segmentFrames` cuts them), after the hook card and
+ * before the end card, its eases inside it; no upper callout under the hook card. */
+const zoomErrors = (props: CommentaryProps): string[] => {
+  const errors: string[] = [];
+  const clips = props.segments
+    .filter((s) => s.kind === "clip")
+    .map((s) => [toFrames(s.at_s, FPS), toFrames(s.at_s + s.duration_s, FPS)] as const);
+  const hookEnd = props.hook !== null ? props.hook.duration_s : 0;
+  const endCard = props.end_card !== null ? toFrames(props.end_card.start_s, FPS) : null;
+  let end = -1;
+  props.zooms.forEach((z, index) => {
+    const last = z.start_frame + z.duration_frames;
+    if (z.start_frame < end) {
+      errors.push(`zooms[${index}]: zooms must be sorted and must not overlap`);
+    }
+    end = last;
+    if (z.ease_in_frames + z.ease_out_frames > z.duration_frames) {
+      errors.push(`zooms[${index}]: a zoom's eases must fit inside it`);
+    }
+    if (!clips.some(([a, b]) => a <= z.start_frame && last <= b)) {
+      errors.push(`zooms[${index}]: a zoom must sit inside one clip segment`);
+    }
+    if (z.start_frame < toFrames(hookEnd, FPS)) {
+      errors.push(`zooms[${index}]: a zoom must not start under the hook card`);
+    }
+    if (endCard !== null && last > endCard) {
+      errors.push(`zooms[${index}]: a zoom must end before the end card`);
+    }
+  });
+  props.callouts.forEach((c, index) => {
+    if (c.slot === "upper" && c.start_s < hookEnd - EPS) {
+      errors.push(`callouts[${index}]: an upper callout must not show under the hook card`);
+    }
+  });
   return errors;
 };
 

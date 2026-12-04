@@ -8,7 +8,7 @@ import json
 import shutil
 import sqlite3
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +42,9 @@ STILL_JPEG = b"\xff\xd8\xff\xe0still"
 class Script:
     """A fake render runner: records each argv and answers by step from queues of stderr
     (the last answer repeats). Writes each step's output file. `fail` makes one step exit
-    1, `hang` makes one time out; the thumbnail still writes `still_bytes`."""
+    1, `hang` makes one time out; the thumbnail still writes `still_bytes`. The face
+    detection child (CLP-148b) answers `faces(source, orientation, times)`: no face by
+    default."""
 
     def __init__(self, **answers: list[str]) -> None:
         self.answers = {k: list(v) for k, v in answers.items()}
@@ -53,10 +55,15 @@ class Script:
         self.props: Any = None
         self.thumb_props: Any = None
         self.still_bytes = STILL_JPEG
+        self.faces: Callable[[str, str, list[float]], list[list[list[float]]]] = (
+            lambda source, orientation, times: [[] for _ in times]
+        )
 
     @staticmethod
     def step(argv: list[str]) -> str:
         joined = " ".join(argv)
+        if "clipper.commentary.face_detect" in argv:
+            return "faces"
         if any(a.endswith("remotion-cli.js") for a in argv):
             return "still" if argv[2] == "still" else "remotion"
         if "image2" in argv and Path(argv[-1]).parent.name == "thumb":
@@ -83,6 +90,9 @@ class Script:
         if step == self.hang:
             raise subprocess.TimeoutExpired(argv, kw.get("timeout", 0), stderr="still waiting")
         stderr = ""
+        if step == "faces":
+            faces = self.faces(argv[5], argv[6], json.loads(argv[7]))
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"faces": faces}), "")
         queue = self.answers.get(step)
         if queue:
             stderr = queue.pop(0) if len(queue) > 1 else queue[0]

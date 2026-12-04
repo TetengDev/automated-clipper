@@ -63,6 +63,7 @@ const commentaryDefaults: CommentaryProps = {
   watermark: null,
   end_card: null,
   progress_bar: true,
+  zooms: [],
 };
 
 // Validates the props (CommentaryValidationError aborts the render) and sets the length.

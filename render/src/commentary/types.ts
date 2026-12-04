@@ -37,7 +37,30 @@ export type CaptionLine = {
   words: CaptionWord[];
 };
 
-export type Callout = { text: string; start_s: number; duration_s: number };
+/** `middle`: centred at 33 % of the height; `upper`: at 20 %, moved off a face (CLP-148b). */
+export type CalloutSlot = "middle" | "upper";
+
+export type Callout = { text: string; start_s: number; duration_s: number; slot: CalloutSlot };
+
+/** A face, in fractions of what a zoom transforms (the frame, or the landscape window). */
+export type FaceBox = { x: number; y: number; w: number; h: number };
+
+/**
+ * A face zoom (CLP-148b, clipper.commentary.face_zoom): over `duration_frames` from
+ * `start_frame` (frames of the Short), the clip container (a vertical clip's full frame,
+ * a landscape clip's window) eases to `translate(tx_px, ty_px) scale(scale)` with
+ * transform-origin 0 0 over `ease_in_frames`, holds, and eases back over `ease_out_frames`.
+ */
+export type Zoom = {
+  start_frame: number;
+  duration_frames: number;
+  ease_in_frames: number;
+  ease_out_frames: number;
+  scale: number;
+  tx_px: number;
+  ty_px: number;
+  face: FaceBox;
+};
 
 export type Span = { start_s: number; end_s: number };
 
@@ -63,6 +86,8 @@ export type CommentaryProps = {
   watermark: WatermarkProps | null;
   end_card: EndCardProps | null;
   progress_bar: boolean;
+  /** Face zooms in time order (none in props stored before CLP-148b part 2). */
+  zooms: Zoom[];
 };
 
 /** Props of the `CommentaryThumb` still (CLP-148b): mirror of

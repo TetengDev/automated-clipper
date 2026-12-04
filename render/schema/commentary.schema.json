@@ -9,6 +9,15 @@
           "title": "Duration S",
           "type": "number"
         },
+        "slot": {
+          "default": "middle",
+          "enum": [
+            "middle",
+            "upper"
+          ],
+          "title": "Slot",
+          "type": "string"
+        },
         "start_s": {
           "maximum": 60.0,
           "minimum": 0,
@@ -251,6 +260,44 @@
       "title": "EndCard",
       "type": "object"
     },
+    "FaceBox": {
+      "additionalProperties": false,
+      "description": "A face, in fractions of what the zoom transforms (the frame, or the landscape\nwindow).",
+      "properties": {
+        "h": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "H",
+          "type": "number"
+        },
+        "w": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "W",
+          "type": "number"
+        },
+        "x": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "w",
+        "h"
+      ],
+      "title": "FaceBox",
+      "type": "object"
+    },
     "Hook": {
       "additionalProperties": false,
       "properties": {
@@ -412,6 +459,69 @@
       ],
       "title": "Watermark",
       "type": "object"
+    },
+    "Zoom": {
+      "additionalProperties": false,
+      "description": "A face zoom (CLP-148b, `clipper.commentary.face_zoom`): over `duration_frames` from\n`start_frame` (frames of the Short), the clip (a vertical clip's full frame, or the\nlandscape window) eases to `translate(tx_px, ty_px) scale(scale)` with transform-origin\n0 0 over `ease_in_frames`, holds, and eases back over `ease_out_frames`.",
+      "properties": {
+        "duration_frames": {
+          "exclusiveMinimum": 0,
+          "maximum": 90,
+          "title": "Duration Frames",
+          "type": "integer"
+        },
+        "ease_in_frames": {
+          "maximum": 30,
+          "minimum": 1,
+          "title": "Ease In Frames",
+          "type": "integer"
+        },
+        "ease_out_frames": {
+          "maximum": 30,
+          "minimum": 1,
+          "title": "Ease Out Frames",
+          "type": "integer"
+        },
+        "face": {
+          "$ref": "#/$defs/FaceBox"
+        },
+        "scale": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Scale",
+          "type": "number"
+        },
+        "start_frame": {
+          "maximum": 1800,
+          "minimum": 0,
+          "title": "Start Frame",
+          "type": "integer"
+        },
+        "tx_px": {
+          "maximum": 10000,
+          "minimum": -10000,
+          "title": "Tx Px",
+          "type": "number"
+        },
+        "ty_px": {
+          "maximum": 10000,
+          "minimum": -10000,
+          "title": "Ty Px",
+          "type": "number"
+        }
+      },
+      "required": [
+        "start_frame",
+        "duration_frames",
+        "ease_in_frames",
+        "ease_out_frames",
+        "scale",
+        "tx_px",
+        "ty_px",
+        "face"
+      ],
+      "title": "Zoom",
+      "type": "object"
     }
   },
   "$id": "https://clipper.local/schema/commentary.schema.json",
@@ -521,6 +631,15 @@
           "type": "null"
         }
       ]
+    },
+    "zooms": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Zoom"
+      },
+      "maxItems": 24,
+      "title": "Zooms",
+      "type": "array"
     }
   },
   "required": [

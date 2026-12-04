@@ -11,7 +11,9 @@ import contextlib
 import fcntl
 import json
 import logging
+import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 from collections.abc import Iterator
@@ -25,7 +27,7 @@ from clipper.campaigns import MAX_SIDECAR_BYTES, read_render_sidecar
 from clipper.commentary.config import BRAND_ENV, Channel, CommentaryConfig, Game
 from clipper.config import AppConfig, Settings
 from clipper.db import connect, migrate
-from clipper.edl import parse_edl, requires_ai_label
+from clipper.edl import FPS, parse_edl, requires_ai_label
 from clipper.jobs.models import Job, JobStatus, to_iso
 from clipper.jobs.queue import MAX_ATTEMPTS, JobConflict
 from clipper.jobs.stages import Deferred, PermanentError, StageContext
@@ -81,6 +83,16 @@ def brand(tmp_path: Path) -> Path:
     (d / ACCOUNT).mkdir(parents=True)
     (d / ACCOUNT / "icon.png").write_bytes(b"png")
     return d
+
+
+@pytest.fixture(autouse=True)
+def face_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The face model is 'there' (never fetched); the fake runner answers the child."""
+    path = tmp_path / "models" / "blaze_face_short_range.tflite"
+    path.parent.mkdir()
+    path.write_bytes(b"model")
+    monkeypatch.setattr(cr, "ensure_face_model", lambda timeout_s: path)
+    return path
 
 
 class Gates:
@@ -387,6 +399,378 @@ def test_the_short_gets_a_custom_thumbnail_at_its_loudest_moment(
     assert path.read_bytes() == STILL_JPEG
     sidecar = json.loads((media / "clips" / "1" / "v1.json").read_text())
     assert sidecar["thumbnail"]["made_by"] == "still"
+
+
+# --- face zooms (CLP-148b part 2) -----------------------------------------------------------------
+
+KAI_FACE = [0.3078, 0.1723, 0.2516, 0.1415, 0.9]
+
+
+def _faces_everywhere(runner: Script, face: list[float] = KAI_FACE) -> list[dict[str, Any]]:
+    """Make the detection child see `face` at every asked time; returns its calls."""
+    calls: list[dict[str, Any]] = []
+
+    def faces(source: str, orientation: str, times: list[float]) -> list[list[list[float]]]:
+        calls.append({"source": source, "orientation": orientation, "times": times})
+        return [[face] for _ in times]
+
+    runner.faces = faces
+    return calls
+
+
+def test_a_loud_reaction_zooms_in_on_the_streamers_face(
+    conn: sqlite3.Connection, media: Path, brand: Path, clips: list[Any], gates: Gates
+) -> None:
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    _peaks(conn, clip_id, [(9.0, -10.0)], None)  # 6.0 s on the Short
+    runner = good_runner()
+    calls = _faces_everywhere(runner)
+    _run(conn, media, brand, runner)
+
+    assert _status(conn, clip_id) == "pending_review"
+    (zoom,) = runner.props["zooms"]
+    assert zoom["start_frame"] == 173 and zoom["duration_frames"] == 42  # 5.75 s, 1.4 s
+    assert (zoom["ease_in_frames"], zoom["ease_out_frames"]) == (8, 7)
+    assert zoom["scale"] == pytest.approx(1.5548, abs=1e-3)  # 0.22 / 0.1415
+    assert zoom["face"] == pytest.approx(dict(zip("xywh", KAI_FACE[:4], strict=False)))
+    assert any(
+        e["src"] == "sfx/whoosh.wav" and e["at_s"] == pytest.approx(173 / FPS, abs=1e-3)
+        for e in runner.props["sfx"]
+    )
+    # One child for the zoomed clip: its five sampled frames and the callout's own time.
+    (call,) = calls
+    source = conn.execute(
+        "SELECT source_path FROM story_candidates WHERE used_by_clip_id = ? ORDER BY id",
+        (clip_id,),
+    ).fetchone()[0]
+    assert call["source"] == str((media / source).resolve())
+    assert call["orientation"] == "vertical"
+    assert len(call["times"]) == 6
+    assert runner.steps().index("faces") < runner.steps().index("precut")
+    faces = next(c for c in runner.calls if c["step"] == "faces")
+    assert faces["argv"][1] == "-I" and faces["timeout"] == 120.0
+    sidecar = json.loads((media / "clips" / "1" / "v1.json").read_text())
+    assert sidecar["commentary"]["zooms"] == runner.props["zooms"]
+
+
+def test_a_short_without_loud_moments_looks_only_under_its_callouts(
+    conn: sqlite3.Connection, media: Path, brand: Path, clips: list[Any], gates: Gates
+) -> None:
+    seed_story(conn, media, job_id=1, rank=1, sources=clips)  # no loudness peaks
+    runner = good_runner()
+    calls = _faces_everywhere(runner, [0.3, 0.3, 0.4, 0.15, 0.9])  # 29-45 %: middle slot
+    _run(conn, media, brand, runner)
+    (call,) = calls  # clip 0, under its one callout; clip 1 has neither
+    assert len(call["times"]) == 1
+    assert runner.props["zooms"] == []
+    assert [c["slot"] for c in runner.props["callouts"]] == ["upper"]
+
+
+def test_a_callout_over_a_zoomed_face_no_slot_clears_drops_that_zoom_only(
+    conn: sqlite3.Connection,
+    media: Path,
+    brand: Path,
+    clips: list[Any],
+    gates: Gates,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Owner, 2026-12-04: the callout ("NO MASK?!", 12.9-14.2 s) is our commentary. The
+    zoom under it (12.5 s) would put the face high, under both slots, so that zoom goes;
+    the one at 22.0 s (clip 1) stays."""
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    _peaks(conn, clip_id, [(15.5, -10.0)], [(8.0, -10.0)])
+    runner = good_runner()
+    _faces_everywhere(runner, [0.3, 0.05, 0.4, 0.2, 0.9])
+    with caplog.at_level(logging.INFO):
+        _run(conn, media, brand, runner)
+    (zoom,) = runner.props["zooms"]
+    assert zoom["start_frame"] / FPS == pytest.approx(21.75, abs=0.05)
+    assert [c["slot"] for c in runner.props["callouts"]] == ["middle"]
+    assert any("dropped" in r.getMessage() and "NO MASK" in r.getMessage() for r in caplog.records)
+    assert _status(conn, clip_id) == "pending_review"
+
+
+def test_a_face_too_big_to_zoom_adds_no_whoosh_and_moves_no_callout(
+    conn: sqlite3.Connection, media: Path, brand: Path, clips: list[Any], gates: Gates
+) -> None:
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    _peaks(conn, clip_id, [(9.0, -10.0)], None)  # a zoom at 5.77 s, if there were one
+    runner = good_runner()
+    _faces_everywhere(runner, [0.3, 0.45, 0.4, 0.5, 0.9])  # half the frame high
+    _run(conn, media, brand, runner)
+    assert runner.props["zooms"] == []
+    assert [c["slot"] for c in runner.props["callouts"]] == ["middle"]
+    assert not any(
+        e["src"] == "sfx/whoosh.wav" and abs(e["at_s"] - 173 / FPS) < 0.05
+        for e in runner.props["sfx"]
+    )
+
+
+def test_a_landscape_clip_with_a_zoom_is_pre_cut_at_full_width(
+    conn: sqlite3.Connection, media: Path, brand: Path, clips: list[Any], gates: Gates
+) -> None:
+    """A 5x zoom into a corner facecam needs the source's 1920 px (the studio cut its
+    landscape clips at 1920x1080); other clips keep the 1080 px pre-cut."""
+    sources = [clips[0], (clips[1][0], "landscape")]
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=sources)
+    _peaks(conn, clip_id, None, [(8.0, -10.0)])
+    runner = good_runner()
+    _faces_everywhere(runner, [0.0814, 0.4909, 0.0343, 0.061, 0.9])  # the studio's Speed
+    _run(conn, media, brand, runner)
+    assert len(runner.props["zooms"]) == 1
+    cuts = {Path(c["argv"][-1]).name: c["argv"] for c in runner.calls if c["step"] == "precut"}
+    assert "scale='min(1920,iw)':-2,fps=30" in cuts["1.mp4"]
+    assert "scale='min(1080,iw)':-2,fps=30" in cuts["0.mp4"]
+
+
+def test_a_callout_over_a_zoomed_face_moves_up(
+    conn: sqlite3.Connection, media: Path, brand: Path, clips: list[Any], gates: Gates
+) -> None:
+    # The callout ("NO MASK?!", 12.9-14.2 s) meets a zoom peaking at 12.5 s (clip 0 at
+    # 15.5 s). The face sits low at rest (50-56 %), clear of both slots; zoomed, it covers
+    # the middle one (around 38 %).
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    _peaks(conn, clip_id, [(15.5, -10.0)], None)
+    runner = good_runner()
+    _faces_everywhere(runner, [0.4, 0.5, 0.2, 0.06, 0.9])
+    _run(conn, media, brand, runner)
+    assert len(runner.props["zooms"]) == 1
+    assert [c["slot"] for c in runner.props["callouts"]] == ["upper"]
+
+
+def test_without_a_face_there_is_no_zoom_and_the_callout_stays(
+    conn: sqlite3.Connection, media: Path, brand: Path, clips: list[Any], gates: Gates
+) -> None:
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    _peaks(conn, clip_id, [(15.5, -10.0)], None)
+    runner = _run(conn, media, brand)  # the fake child sees no face
+    assert runner.props["zooms"] == []
+    assert [c["slot"] for c in runner.props["callouts"]] == ["middle"]
+    assert _status(conn, clip_id) == "pending_review"
+
+
+@pytest.mark.parametrize("trouble", ["fail", "hang", "garbage", "no-model"])
+def test_a_failed_face_detection_never_fails_retries_or_archives_the_short(
+    conn: sqlite3.Connection,
+    media: Path,
+    brand: Path,
+    clips: list[Any],
+    gates: Gates,
+    trouble: str,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    _peaks(conn, clip_id, [(9.0, -10.0)], None)
+    runner = good_runner()
+    if trouble == "garbage":
+        runner.faces = lambda source, orientation, times: [[[2.0]]]  # type: ignore[assignment]
+    elif trouble == "no-model":
+        monkeypatch.setattr(cr, "ensure_face_model", lambda timeout_s: None)
+    else:
+        setattr(runner, trouble, "faces")
+    with caplog.at_level(logging.INFO):
+        _run(conn, media, brand, runner)
+    assert _status(conn, clip_id) == "pending_review"
+    assert runner.props["zooms"] == []
+    assert not (media / "clips" / "1" / FAILURES_MARKER).exists()
+    loud = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert [r.levelno for r in loud] == [logging.WARNING], [r.getMessage() for r in loud]
+    assert "no face zooms" in loud[0].getMessage()
+
+
+def test_face_detection_failures_in_several_clips_give_one_warning(
+    conn: sqlite3.Connection,
+    media: Path,
+    brand: Path,
+    clips: list[Any],
+    gates: Gates,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    _peaks(conn, clip_id, [(9.0, -10.0)], [(8.0, -10.0)])
+    runner = good_runner()
+    runner.fail = "faces"
+    runner.fail_stderr = "x" * 2000
+    with caplog.at_level(logging.WARNING):
+        _run(conn, media, brand, runner)
+    assert runner.steps().count("faces") == 2
+    (warning,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    message = warning.getMessage()
+    assert "no face zooms" in message and "clip 1" in message
+    assert len(message) <= len("Short 1: no face zooms in ") + cr.MAX_REASON_CHARS
+
+
+def test_a_missing_face_model_is_told_once_per_stage_run(
+    conn: sqlite3.Connection,
+    media: Path,
+    brand: Path,
+    clips: list[Any],
+    gates: Gates,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[float] = []
+
+    def missing(timeout_s: float) -> None:
+        asked.append(timeout_s)
+
+    monkeypatch.setattr(cr, "ensure_face_model", missing)
+    for rank in (1, 2):
+        clip_id = seed_story(conn, media, job_id=1, rank=rank, sources=clips)
+        _peaks(conn, clip_id, [(9.0, -10.0)], None)
+    with caplog.at_level(logging.WARNING):
+        runner = _run(conn, media, brand)
+    assert "faces" not in runner.steps()
+    assert len(asked) == 1
+    loud = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len([m for m in loud if "face" in m]) == 1, loud
+
+
+def test_one_shorts_face_detection_children_share_one_budget(
+    conn: sqlite3.Connection,
+    media: Path,
+    brand: Path,
+    clips: list[Any],
+    gates: Gates,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FACE_DETECT_BUDGET_S across all of a Short's children: the first one took 200 s,
+    so the second gets what is left (40 s), not another DETECT_TIMEOUT_S."""
+    now = [0.0]
+    monkeypatch.setattr(cr, "Deadline", lambda: Deadline(clock=lambda: now[0]))
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    _peaks(conn, clip_id, [(9.0, -10.0)], [(8.0, -10.0)])
+    runner = good_runner()
+
+    def slow(source: str, orientation: str, times: list[float]) -> list[list[list[float]]]:
+        now[0] += 200.0
+        return [[] for _ in times]
+
+    runner.faces = slow
+    _run(conn, media, brand, runner)
+    assert cr.FACE_DETECT_BUDGET_S == 240.0
+    timeouts = [c["timeout"] for c in runner.calls if c["step"] == "faces"]
+    assert timeouts == [120.0, pytest.approx(40.0)]
+
+
+def test_face_planning_trouble_after_detection_never_loses_the_short(
+    conn: sqlite3.Connection,
+    media: Path,
+    brand: Path,
+    clips: list[Any],
+    gates: Gates,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    _peaks(conn, clip_id, [(9.0, -10.0)], None)
+    runner = good_runner()
+    _faces_everywhere(runner)
+
+    def broken(*args: Any, **kw: Any) -> Any:
+        raise RuntimeError("a bad face box")
+
+    monkeypatch.setattr(cr.fz, "place_callouts", broken)
+    with caplog.at_level(logging.WARNING):
+        _run(conn, media, brand, runner)
+    assert _status(conn, clip_id) == "pending_review"
+    assert runner.props["zooms"] == []
+    assert [c["slot"] for c in runner.props["callouts"]] == ["middle"]
+    (warning,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert "face zooms dropped" in warning.getMessage()
+
+
+class _Killed(Exception):
+    """What SIGTERM raises in this test when nothing turned it into SystemExit."""
+
+
+def test_sigterm_during_face_detection_stops_the_render_and_cleans_up(
+    conn: sqlite3.Connection, media: Path, brand: Path, clips: list[Any], gates: Gates
+) -> None:
+    """docker stop during detection: SIGTERM becomes SystemExit (so `run_process` kills
+    the child's process group), the child's temp dir is removed, nothing is published."""
+
+    def killed(signum: int, frame: object) -> None:
+        raise _Killed
+
+    previous = signal.signal(signal.SIGTERM, killed)
+    try:
+        clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+        _peaks(conn, clip_id, [(9.0, -10.0)], None)
+        runner = good_runner()
+
+        def term(source: str, orientation: str, times: list[float]) -> list[list[list[float]]]:
+            os.kill(os.getpid(), signal.SIGTERM)
+            return [[] for _ in times]
+
+        runner.faces = term
+        with pytest.raises(SystemExit):
+            _run(conn, media, brand, runner)
+        assert signal.getsignal(signal.SIGTERM) is killed  # restored
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    (call,) = [c for c in runner.calls if c["step"] == "faces"]
+    assert not Path(call["env"]["TMPDIR"]).exists()
+    assert "remotion" not in runner.steps()
+    assert not (media / "clips" / "1" / "v1.mp4").exists()
+
+
+def test_a_stage_budget_that_runs_out_at_face_detection_stops_the_stage(
+    conn: sqlite3.Connection,
+    media: Path,
+    brand: Path,
+    clips: list[Any],
+    gates: Gates,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The budget is spent by the time the detection child asks for its timeout: the run
+    stops (StageTimeout, nothing published, no failure counted), as at the still."""
+    now = [0.0]
+    monkeypatch.setattr(cr, "Deadline", lambda: Deadline(clock=lambda: now[0]))
+
+    def spend(timeout_s: float) -> Path:
+        now[0] = STAGE_BUDGET_S  # the model check used up the stage budget
+        return media
+
+    monkeypatch.setattr(cr, "ensure_face_model", spend)
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    _peaks(conn, clip_id, [(9.0, -10.0)], None)
+    runner = good_runner()
+    with pytest.raises(StageTimeout):
+        _run(conn, media, brand, runner)
+    assert "faces" not in runner.steps() and "remotion" not in runner.steps()
+    assert _status(conn, clip_id) == "re_rendering"
+    assert not (media / "clips" / "1" / FAILURES_MARKER).exists()
+    assert not (media / "clips" / "1" / "v1.mp4").exists()
+
+
+def test_zooms_the_props_cannot_hold_are_dropped_and_the_short_renders(
+    conn: sqlite3.Connection,
+    media: Path,
+    brand: Path,
+    clips: list[Any],
+    gates: Gates,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    _peaks(conn, clip_id, [(9.0, -10.0)], None)
+    runner = good_runner()
+    _faces_everywhere(runner)
+    real = cr.rp.plan_short
+
+    def picky(*args: Any, **kw: Any) -> Any:
+        if kw.get("zooms"):
+            raise ValueError("a zoom must sit inside one clip segment")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(cr.rp, "plan_short", picky)
+    with caplog.at_level(logging.WARNING):
+        _run(conn, media, brand, runner)
+    assert _status(conn, clip_id) == "pending_review"
+    assert runner.props["zooms"] == []
+    assert any("face zooms dropped" in r.getMessage() for r in caplog.records)
 
 
 def test_without_thumbnail_words_or_peaks_the_hook_and_first_clip_are_used(
@@ -820,12 +1204,15 @@ def test_busy_render_slots_defer(
 REPO = Path(__file__).resolve().parents[1]
 
 
-def test_the_worst_case_counts_a_pre_cut_per_clip_the_thumbnail_and_the_still() -> None:
+def test_the_worst_case_counts_a_pre_cut_per_clip_the_thumbnail_the_still_and_face_zooms() -> None:
     """The video render, the finalize budget, a pre-cut per clip, the frame grab, the
-    still's frame cut, the still (a second Chrome launch) and the gates."""
+    still's frame cut, the still (a second Chrome launch), the face model fetch, one shared
+    face detection budget per Short (CLP-148b) and the gates."""
+    from clipper.commentary.face_detect import DETECT_TIMEOUT_S
     from clipper.commentary.script import MAX_STORY_CLIPS
     from clipper.pipeline.common import STAGE_BUDGET_S
     from clipper.pipeline.quality import GATES_TIMEOUT_S
+    from clipper.pipeline.reframe import MODEL_TIMEOUT_S
     from clipper.render import (
         DEFAULT_FFMPEG_TIMEOUT_S,
         DEFAULT_FINALIZE_BUDGET_S,
@@ -841,8 +1228,13 @@ def test_the_worst_case_counts_a_pre_cut_per_clip_the_thumbnail_and_the_still() 
         + (MAX_STORY_CLIPS + 1) * DEFAULT_FFMPEG_TIMEOUT_S
         + THUMB_FRAME_TIMEOUT_S
         + DEFAULT_STILL_TIMEOUT_S
+        + MODEL_TIMEOUT_S
+        + cr.FACE_DETECT_BUDGET_S
         + GATES_TIMEOUT_S
     )
+    assert (MODEL_TIMEOUT_S, DETECT_TIMEOUT_S, cr.FACE_DETECT_BUDGET_S) == (30.0, 120.0, 240.0)
+    assert cr.COMMENTARY_WORST_CASE_S == 4800.0
+    assert MAX_STORY_CLIPS * DETECT_TIMEOUT_S > cr.FACE_DETECT_BUDGET_S  # shared, not per clip
     assert cr.COMMENTARY_WORST_CASE_S < STAGE_BUDGET_S
 
 

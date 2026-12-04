@@ -64,11 +64,13 @@ export const ScriptCard: React.FC<{ text: string; palette: Palette }> = ({ text,
   );
 };
 
-export const CalloutStamp: React.FC<{ text: string; durationInFrames: number; tilt: number }> = ({
-  text,
-  durationInFrames,
-  tilt,
-}) => {
+/** `centerY`: the slot's centre line (layout.calloutCenterY); the middle slot by default. */
+export const CalloutStamp: React.FC<{
+  text: string;
+  durationInFrames: number;
+  tilt: number;
+  centerY?: number;
+}> = ({ text, durationInFrames, tilt, centerY = CALLOUT_CENTER_Y_PX }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const enter = spring({ frame, fps, config: { damping: 9, stiffness: 240, mass: 0.5 } });
@@ -86,7 +88,7 @@ export const CalloutStamp: React.FC<{ text: string; durationInFrames: number; ti
     <div
       style={{
         position: "absolute",
-        top: CALLOUT_CENTER_Y_PX - CALLOUT_MAX_FONT_PX / 2,
+        top: centerY - CALLOUT_MAX_FONT_PX / 2,
         left: SIDE_PX,
         right: SIDE_PX,
         height: CALLOUT_MAX_FONT_PX,

@@ -1,7 +1,8 @@
 // The `CommentaryShort` composition (CLP-148a): streamer clips first, our commentary on top.
-// Layers, bottom to top: the timeline of clips (full-frame or over a blurred fill) and
-// script cards; credit chips; callout stamps; the hook card; the end card (overlay on the
-// last 1.5 s); captions (white streamer, yellow us); the progress bar; the watermark.
+// Layers, bottom to top: the timeline of clips (full-frame or over a blurred fill, with
+// face zooms at loud reactions, CLP-148b) and script cards; credit chips; callout stamps
+// (moved up off a zoomed face); the hook card; the end card (overlay on the last 1.5 s);
+// captions (white streamer, yellow us); the progress bar; the watermark.
 // Audio: each clip's own track, ducked under our lines and the end card; the narration;
 // the SFX. Loudness is mastered afterwards (clipper.render.finalize_commentary, -13 LUFS).
 // Props come from clipper.commentary.render_plan (validated in Root's calculateMetadata).
@@ -15,6 +16,7 @@ import { CalloutStamp, CreditChip, ScriptCard } from "./Cards";
 import { ClipLayer } from "./ClipLayer";
 import { DualCaptions } from "./DualCaptions";
 import { EndCard } from "./EndCard";
+import { calloutCenterY } from "./layout";
 import { SfxTrack } from "./Sfx";
 import { segmentFrames, toFrames } from "./timeline";
 import type { CommentaryProps } from "./types";
@@ -33,7 +35,7 @@ export const CommentaryShort: React.FC<CommentaryProps> = (props) => {
         return (
           <Sequence key={`seg-${i}`} from={f.from} durationInFrames={f.durationInFrames}>
             {seg.kind === "clip" ? (
-              <ClipLayer segment={seg} duck={props.duck} />
+              <ClipLayer segment={seg} duck={props.duck} zooms={props.zooms} fromFrame={f.from} />
             ) : (
               <ScriptCard text={seg.text} palette={props.palette} />
             )}
@@ -53,7 +55,12 @@ export const CommentaryShort: React.FC<CommentaryProps> = (props) => {
         const duration = Math.max(1, toFrames(c.start_s + c.duration_s, fps) - from);
         return (
           <Sequence key={`callout-${i}`} from={from} durationInFrames={duration} layout="none">
-            <CalloutStamp text={c.text} durationInFrames={duration} tilt={i % 2 ? 4 : -4} />
+            <CalloutStamp
+              text={c.text}
+              durationInFrames={duration}
+              tilt={i % 2 ? 4 : -4}
+              centerY={calloutCenterY(c.slot)}
+            />
           </Sequence>
         );
       })}

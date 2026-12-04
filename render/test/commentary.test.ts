@@ -1,8 +1,9 @@
 // CommentaryShort (CLP-148a): props validation and the pure timing/layout helpers.
 // fixtures/commentary/plan.json is the Python plan of tests/fixtures/commentary (a test in
-// tests/test_commentary_render_plan.py keeps it in sync). Regenerate with:
-//   uv run python -c "import json; from tests.test_commentary_render_plan import _plan; \
-//     print(json.dumps(_plan().props.model_dump(mode='json'), indent=2, sort_keys=True))" \
+// tests/test_commentary_render_plan.py keeps it in sync); it holds one face zoom and an
+// upper-slot callout (CLP-148b). Regenerate with:
+//   uv run python -c "import json; from tests.test_commentary_render_plan import _fixture_plan; \
+//     print(json.dumps(_fixture_plan().props.model_dump(mode='json'), indent=2, sort_keys=True))" \
 //     > render/test/fixtures/commentary/plan.json
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

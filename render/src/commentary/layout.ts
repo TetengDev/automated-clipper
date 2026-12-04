@@ -3,6 +3,7 @@
 //   hook card           from 14 %
 //   end card content    17-45 %
 //   callouts            27-39 %  (yellow stamps; the centre is 33 %; safe area below)
+//   upper callouts      15-26 %  (centre 20 %: a callout moved off a zoomed face, CLP-148b)
 //   landscape window    24.5-55 % (studio v5: 1040 px wide, 16:9, from 470 px), over a
 //                       blurred fill
 //   captions            55-70 %  (white streamer, yellow us; bottom edge at 70 %)
@@ -50,16 +51,27 @@ export const WINDOW_TOP = 470;
 export const CALLOUT_SAFE_TOP_PX = WINDOW_TOP + 24;
 export const CALLOUT_SAFE_BOTTOM_PX = Math.floor(HEIGHT * 0.39);
 export const CALLOUT_CENTER_Y_PX = Math.round(HEIGHT * 0.33);
+/** A callout over a face (a zoomed face sits at 38 %) moves up here when that clears it
+ * (clipper.commentary.face_zoom.callout_slots): below the watermark's top row. */
+export const CALLOUT_UPPER_CENTER_Y_PX = Math.round(HEIGHT * 0.2);
 export const CALLOUT_MAX_FONT_PX = 130;
 export const CALLOUT_MIN_FONT_PX = 64;
 export const CALLOUT_STROKE_PX = 12;
 export const CALLOUT_SHADOW_PX = 10;
 
-/** [top, bottom] px of a settled callout of `fontSize` px tilted `tiltDeg`: half its line
- * box, half its stroke, its drop shadow (below) and the rise of a CONTENT_W-wide line
- * turned by the tilt. */
-export const calloutExtent = (fontSize: number, tiltDeg: number): [number, number] => {
+/** The centre line of a callout in `slot`. */
+export const calloutCenterY = (slot: "middle" | "upper"): number =>
+  slot === "upper" ? CALLOUT_UPPER_CENTER_Y_PX : CALLOUT_CENTER_Y_PX;
+
+/** [top, bottom] px of a settled callout of `fontSize` px tilted `tiltDeg`, centred on
+ * `centerY`: half its line box, half its stroke, its drop shadow (below) and the rise of a
+ * CONTENT_W-wide line turned by the tilt. */
+export const calloutExtent = (
+  fontSize: number,
+  tiltDeg: number,
+  centerY: number = CALLOUT_CENTER_Y_PX,
+): [number, number] => {
   const rise = Math.abs(Math.sin((tiltDeg * Math.PI) / 180)) * (CONTENT_W / 2);
   const half = fontSize / 2 + CALLOUT_STROKE_PX / 2 + rise;
-  return [CALLOUT_CENTER_Y_PX - half, CALLOUT_CENTER_Y_PX + half + CALLOUT_SHADOW_PX];
+  return [centerY - half, centerY + half + CALLOUT_SHADOW_PX];
 };

@@ -31,7 +31,8 @@
     "vitest": "5.1.0"
   },
   "overrides": {
+    "ws": "8.23.0",
     "zod": "^4.6.6"
   },
-  "//": "overrides.zod pins the patched zod for GHSA-mrhx-c7xc-m3w5 (CLP-108); remove it once Remotion depends on zod >= 4.6.6."
+  "//": "overrides.zod pins the patched zod for GHSA-mrhx-c7xc-m3w5 (CLP-108); remove it once Remotion depends on zod >= 4.6.6. overrides.ws pins the patched ws for GHSA-37g9-w4hg-h9qr (@remotion/renderer 4.0.542-4.0.548 pins ws 8.21.0); remove it once Remotion depends on ws >= 8.23.0."
 }

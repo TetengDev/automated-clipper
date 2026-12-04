@@ -932,6 +932,66 @@ def test_game_violence_words_are_not_profanity():
     assert sc.profanity_problem(story) is None
 
 
+# --- thumbnail words (CLP-148b) ------------------------------------------------------------------
+
+
+def test_a_story_may_carry_its_thumbnail_words():
+    story = sc.parse_story(kai_story(thumb_text="  Five   Cops Behind​ "))
+    assert story.thumb_text == "Five Cops Behind"
+
+
+def test_a_story_without_thumbnail_words_still_validates():
+    assert sc.parse_story(kai_story()).thumb_text == ""
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["Outran", "He outran all five cop cars", "Unbelievable Escapeartistry", None, 7],
+    ids=["one-word", "five-words", "over-24-chars", "null", "not-text"],
+)
+def test_thumbnail_words_off_the_rules_are_dropped_not_the_story(words):
+    """A thumbnail problem never drops a story: the render falls back to the hook."""
+    assert sc.parse_story(kai_story(thumb_text=words)).thumb_text == ""
+
+
+def test_the_cli_schema_asks_for_thumbnail_words():
+    story = sc.CLI_SCHEMA["properties"]["stories"]["items"]
+    assert story["properties"]["thumb_text"] == {"type": "string"}
+    assert "thumb_text" in story["required"]
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["Damn Five Cops", "xQc Lost Again"],
+    ids=["swear-word", "ungrounded-name"],
+)
+def test_bad_thumbnail_words_are_blanked_and_the_story_is_kept(conn, media, day, words, caplog):
+    """Thumbnail words are cosmetic: a swear word or a name the story's clips do not show
+    blanks them (the render then uses the hook); the story itself is never dropped."""
+    with caplog.at_level("INFO", logger="clipper.commentary.script"):
+        run(conn, media, FakeCli(reply(kai_story(thumb_text=words), xqc_story())))
+    assert drops(media) == []
+    kai, _ = stories(conn)
+    assert "thumb_text" not in json.loads(kai["script"])
+    notes = [r.getMessage() for r in caplog.records if "thumbnail words" in r.getMessage()]
+    assert len(notes) == 1
+
+
+def test_good_thumbnail_words_are_not_checked_as_the_script():
+    """The thumbnail's words are checked on their own, not as part of the script."""
+    story = sc.parse_story(kai_story(thumb_text="Damn Five Cops"))
+    assert sc.profanity_problem(story) is None
+    assert sc.thumb_problem(story, [], sc.Lexicon(streamers=(), games=())) == "profanity"
+
+
+def test_the_thumbnail_words_are_stored_with_the_script(conn, media, day):
+    run(conn, media, FakeCli(reply(kai_story(thumb_text="Five Cops Behind"), xqc_story())))
+    kai, xqc = stories(conn)
+    assert json.loads(kai["script"])["thumb_text"] == "Five Cops Behind"
+    # A story without them keeps the old script shape.
+    assert set(json.loads(xqc["script"])) == {"lines", "cards"}
+
+
 # --- rotation ----------------------------------------------------------------------------------
 
 
@@ -1585,6 +1645,13 @@ def test_the_prompt_asks_the_model_to_count_words():
     text = cscript.load_prompt("commentary_gaming_v1")
     assert "Count the hook's words" in text
     assert "count each line's words" in text
+
+
+def test_the_prompt_asks_for_thumbnail_words():
+    text = cscript.load_prompt("commentary_gaming_v1")
+    assert "`thumb_text`" in text
+    assert "2–4 words" in text
+    assert "at most 24 characters" in text
 
 
 # 1. games without a Twitch id

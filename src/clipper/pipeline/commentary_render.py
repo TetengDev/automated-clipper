@@ -9,11 +9,17 @@ the script cards, our captions in yellow and the streamer's in white, callouts, 
 SFX, the channel's watermark (when on) and the end card, in the least recently used brand
 palette of the channel's latest Shorts. `clipper.render.stage_commentary` pre-cuts the
 clips, renders the `CommentaryShort` composition and masters it to -13 LUFS, true peak at
-most -1 dBTP. The quality gates run with the commentary targets (-13 LUFS, speech within
-0.3 s). Then one transaction, fenced on the job's lease (CLP-66), attaches the render to
-version 1 (`clips_repo.attach_render`: `pending_review`, or `needs_attention` when a gate
-failed; the palette joins the story's `format`) and publishes
-`clips/<rank>/v<version>.{mp4,jpg,json}`.
+most -1 dBTP. The thumbnail (CLP-148b) is the `CommentaryThumb` still
+(`clipper.commentary.thumb`): the frame 0.2 s before the loudest `loudness_peaks` moment
+inside a used clip, the script's `thumb_text` (else 2-4 whole words from the start of the
+hook) in the Short's palette, and the channel icon. It renders after the video, in the
+same render slot; if it fails, times out or is 2 MB or more, the mid-hook frame grab stays
+the thumbnail, with one warning, and the Short goes on. A stage budget spent at the still
+is not a thumbnail problem: it stops the render like any other step (StageTimeout). The
+quality gates run with the commentary targets (-13 LUFS, speech within 0.3 s). Then one
+transaction, fenced on the job's lease (CLP-66), attaches the render to version 1
+(`clips_repo.attach_render`: `pending_review`, or `needs_attention` when a gate failed; the
+palette joins the story's `format`) and publishes `clips/<rank>/v<version>.{mp4,jpg,json}`.
 
 Failures reuse the clip render stage's machinery (`clipper.pipeline.render_clips`): one
 render slot of `max_concurrent_renders` shared with clip renders (busy: `Deferred`), a
@@ -57,7 +63,7 @@ from clipper.clips_repo import (
     archive_unrendered,
     attach_render,
 )
-from clipper.commentary import discovery, sfx
+from clipper.commentary import discovery, sfx, thumb
 from clipper.commentary import render_plan as rp
 from clipper.commentary.config import (
     Channel,
@@ -96,9 +102,12 @@ from clipper.render import (
     DEFAULT_FFMPEG_TIMEOUT_S,
     DEFAULT_FINALIZE_BUDGET_S,
     DEFAULT_RENDER_TIMEOUT_S,
+    DEFAULT_STILL_TIMEOUT_S,
+    THUMB_FRAME_TIMEOUT_S,
     InvalidClipError,
     RenderError,
     Runner,
+    ThumbStill,
     run_process,
     stage_commentary,
 )
@@ -116,11 +125,15 @@ RECENT_PALETTES = 5
 """How many of the channel's latest Shorts the palette rotation looks at."""
 COMMENTARY_WORST_CASE_S = (
     DEFAULT_RENDER_TIMEOUT_S + DEFAULT_FINALIZE_BUDGET_S
-    + (MAX_STORY_CLIPS + 1) * DEFAULT_FFMPEG_TIMEOUT_S + GATES_TIMEOUT_S
+    + (MAX_STORY_CLIPS + 1) * DEFAULT_FFMPEG_TIMEOUT_S
+    + THUMB_FRAME_TIMEOUT_S + DEFAULT_STILL_TIMEOUT_S
+    + GATES_TIMEOUT_S
 )  # fmt: skip
-"""Remotion, the finalize budget, a pre-cut per clip and the thumbnail, and the gates.
-A Short starts only with this much of the stage budget left; each step's timeout is cut
-to what is left (`stage_commentary(step_timeout=...)`)."""
+"""Remotion (900 s), the finalize budget (600 s), a pre-cut per clip and the frame grab
+(300 s each), the still's frame cut (30 s), the thumbnail still (120 s, a second Chrome
+launch, CLP-148b) and the gates (180 s). A Short starts only with this much of the stage
+budget left; each step's timeout is cut to what is left
+(`stage_commentary(step_timeout=...)`)."""
 assert COMMENTARY_WORST_CASE_S < STAGE_BUDGET_S, "a stage run must fit at least one Short"
 
 
@@ -231,6 +244,25 @@ def _words(path: Path | None) -> tuple[rp.SourceWord, ...]:
         return ()
 
 
+def _thumb(
+    story: _Story, story_input: rp.StoryInput, palette: str, sources: Sequence[Path]
+) -> ThumbStill | None:
+    """The custom thumbnail's still, or None (the frame grab stays the thumbnail)."""
+    try:
+        plan = thumb.plan_thumb(story_input, story.script.get("thumb_text"), palette, ICON_PUBLIC)
+    except (ValidationError, ValueError, KeyError, TypeError) as exc:
+        logger.warning("Short %s: no custom thumbnail (%s)", story.rank, type(exc).__name__)
+        return None
+    if plan is None:
+        return None
+    return ThumbStill(
+        source=sources[plan.src_index],
+        at_s=plan.at_s,
+        frame=plan.props.frame,
+        props=plan.props.model_dump(mode="json"),
+    )
+
+
 def _story_input(
     conn: sqlite3.Connection, media_dir: Path, story: _Story
 ) -> tuple[rp.StoryInput, list[Path]]:
@@ -244,8 +276,8 @@ def _story_input(
         sources: list[Path] = []
         for e in story.excerpts:
             row = conn.execute(
-                "SELECT source_path, transcript_path, source_kind FROM story_candidates"
-                " WHERE id = ?",
+                "SELECT source_path, transcript_path, source_kind, loudness_peaks"
+                " FROM story_candidates WHERE id = ?",
                 (int(e["candidate_id"]),),
             ).fetchone()
             if row is None:
@@ -261,6 +293,7 @@ def _story_input(
                     login=str(e["login"]),
                     source_kind=row[2] or e.get("source_kind"),
                     words=_words(transcript),
+                    peaks=rp.parse_peaks(row[3]),
                 )
             )
         hook_type = str(story.story_format.get("hook_type", ""))
@@ -568,6 +601,7 @@ def _render_one(
         edl=summary,
         sidecar_extra={"commentary": props},
         thumbnail_at_s=rp.HOOK_S / 2,
+        thumb=_thumb(story, story_input, palette, sources),
         runner=runner,
         render_dir=render_dir,
         basename=basename,

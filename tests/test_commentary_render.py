@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import logging
 import shutil
 import sqlite3
 import subprocess
@@ -30,9 +31,17 @@ from clipper.jobs.queue import MAX_ATTEMPTS, JobConflict
 from clipper.jobs.stages import Deferred, PermanentError, StageContext
 from clipper.pipeline import commentary
 from clipper.pipeline import commentary_render as cr
+from clipper.pipeline.common import STAGE_BUDGET_S, Deadline, StageTimeout
 from clipper.pipeline.render_clips import FAILURES_MARKER, MAX_RENDER_FAILURES
 from clipper.urls import SourceRef
-from commentary_support import Script, fake_render_dir, good_runner, insert_job, seed_story
+from commentary_support import (
+    STILL_JPEG,
+    Script,
+    fake_render_dir,
+    good_runner,
+    insert_job,
+    seed_story,
+)
 
 T0 = datetime(2026, 11, 29, 11, 0, tzinfo=UTC)
 ACCOUNT = "random_gaming_yt"
@@ -318,6 +327,164 @@ def test_the_watermark_follows_the_channel(
     runner = _run(conn, media, brand, channel=_channel(watermark=False, display_name=None))
     assert runner.props["watermark"] is None
     assert runner.props["end_card"]["channel"] == ACCOUNT
+
+
+# --- the custom thumbnail (CLP-148b) -----------------------------------------------------------
+
+
+def _peaks(
+    conn: sqlite3.Connection, clip_id: int, *peaks: list[tuple[float, float]] | None
+) -> None:
+    """Set each of the story's candidates' `loudness_peaks` (clip time), in clip order."""
+    ids = [
+        r[0]
+        for r in conn.execute(
+            "SELECT id FROM story_candidates WHERE used_by_clip_id = ? ORDER BY id", (clip_id,)
+        )
+    ]
+    for cid, items in zip(ids, peaks, strict=True):
+        raw = None if items is None else json.dumps([{"t_s": t, "lufs": v} for t, v in items])
+        conn.execute("UPDATE story_candidates SET loudness_peaks = ? WHERE id = ?", (raw, cid))
+
+
+def _thumb_text(conn: sqlite3.Connection, clip_id: int, words: str) -> None:
+    row = conn.execute("SELECT script FROM commentary_stories WHERE clip_id = ?", (clip_id,))
+    script = {**json.loads(row.fetchone()[0]), "thumb_text": words}
+    conn.execute(
+        "UPDATE commentary_stories SET script = ? WHERE clip_id = ?", (json.dumps(script), clip_id)
+    )
+
+
+def test_the_short_gets_a_custom_thumbnail_at_its_loudest_moment(
+    conn: sqlite3.Connection, media: Path, brand: Path, clips: list[Any], gates: Gates
+) -> None:
+    sources = [clips[0], (clips[1][0], "landscape")]
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=sources)
+    # Excerpts are 3.0-17.0 and 2.0-14.0 of their clips: the -2 peak at 20 s is outside.
+    _peaks(conn, clip_id, [(9.0, -14.0), (20.0, -2.0)], [(6.25, -9.0)])
+    _thumb_text(conn, clip_id, "Five Cops Behind")
+    runner = _run(conn, media, brand)
+
+    assert runner.steps()[-3:] == ["thumb", "frame", "still"]  # after the video, in its slot
+    frame = next(c["argv"] for c in runner.calls if c["step"] == "frame")
+    stored = conn.execute(
+        "SELECT source_path FROM story_candidates WHERE used_by_clip_id = ? ORDER BY id",
+        (clip_id,),
+    ).fetchall()
+    assert frame[frame.index("-i") + 1] == str((media / stored[1][0]).resolve())
+    assert frame[frame.index("-ss") + 1] == "6.050"  # 0.2 s before the peak
+    assert runner.thumb_props == {
+        "schema_version": 1,
+        "frame": "thumb/frame.jpg",
+        "orientation": "landscape",
+        "text": "Five Cops Behind",
+        "palette": runner.props["palette"],  # the Short's own palette
+        "icon": cr.ICON_PUBLIC,
+    }
+    thumb = conn.execute("SELECT thumb_path FROM clip_versions WHERE clip_id = ?", (clip_id,))
+    path = Path(thumb.fetchone()[0])
+    assert path == media / "clips" / "1" / "v1.jpg"  # the file thumb_path already names
+    assert path.read_bytes() == STILL_JPEG
+    sidecar = json.loads((media / "clips" / "1" / "v1.json").read_text())
+    assert sidecar["thumbnail"]["made_by"] == "still"
+
+
+def test_without_thumbnail_words_or_peaks_the_hook_and_first_clip_are_used(
+    conn: sqlite3.Connection, media: Path, brand: Path, clips: list[Any], gates: Gates
+) -> None:
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    _peaks(conn, clip_id, None, [(1.0, -3.0)])  # no peaks, and one outside its excerpt
+    runner = _run(conn, media, brand)
+    frame = next(c["argv"] for c in runner.calls if c["step"] == "frame")
+    assert frame[frame.index("-ss") + 1] == "10.000"  # the middle of 3.0-17.0
+    assert runner.thumb_props["text"] == "He walked"  # "He walked into the bank ..."
+    assert runner.thumb_props["orientation"] == "vertical"
+
+
+@pytest.mark.parametrize("trouble", ["fail", "hang"])
+def test_a_failed_still_never_fails_retries_or_archives_the_short(
+    conn: sqlite3.Connection,
+    media: Path,
+    brand: Path,
+    clips: list[Any],
+    gates: Gates,
+    trouble: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    runner = good_runner()
+    setattr(runner, trouble, "still")
+    with caplog.at_level(logging.INFO):
+        _run(conn, media, brand, runner)
+    assert _status(conn, clip_id) == "pending_review"
+    assert not (media / "clips" / "1" / FAILURES_MARKER).exists()
+    assert (media / "clips" / "1" / "v1.jpg").read_bytes() == b"thumb"  # the frame grab
+    sidecar = json.loads((media / "clips" / "1" / "v1.json").read_text())
+    assert sidecar["thumbnail"]["made_by"] == "frame_grab"
+    loud = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert [r.levelno for r in loud] == [logging.WARNING], [r.getMessage() for r in loud]
+    assert "keeping the frame grab" in loud[0].getMessage()
+
+
+def test_a_stage_budget_that_runs_out_at_the_still_stops_the_stage_and_publishes_nothing(
+    conn: sqlite3.Connection,
+    media: Path,
+    brand: Path,
+    clips: list[Any],
+    gates: Gates,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real Deadline whose budget is spent by the time the still asks for its timeout:
+    the run stops there (StageTimeout, nothing published, no failure counted), so the Short
+    renders whole on the next run instead of failing at the gates with a frame grab. With
+    no Short rendered yet in this run the stage raises StageTimeout; after one it defers."""
+    now = [0.0]
+    monkeypatch.setattr(cr, "Deadline", lambda: Deadline(clock=lambda: now[0]))
+
+    class SpendAtFrame(Script):
+        def __call__(self, argv: list[str], **kw: Any) -> Any:
+            if self.step(argv) == "frame":
+                now[0] = STAGE_BUDGET_S  # the frame cut used up the stage budget
+            return super().__call__(argv, **kw)
+
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    runner = SpendAtFrame(**good_runner().answers)
+    with pytest.raises(StageTimeout):
+        _run(conn, media, brand, runner)
+    assert "still" not in runner.steps()
+    assert gates.calls == []
+    assert _status(conn, clip_id) == "re_rendering"
+    assert not (media / "clips" / "1" / FAILURES_MARKER).exists()
+    for name in ("v1.mp4", "v1.jpg", "v1.json", ".v1.work"):
+        assert not (media / "clips" / "1" / name).exists(), name
+
+
+def test_a_thumbnail_that_cannot_be_planned_keeps_the_frame_grab(
+    conn: sqlite3.Connection,
+    media: Path,
+    brand: Path,
+    clips: list[Any],
+    gates: Gates,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(*args: Any, **kw: Any) -> Any:
+        raise KeyError("palette")
+
+    monkeypatch.setattr(cr.thumb, "plan_thumb", broken)
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    runner = _run(conn, media, brand)
+    assert "still" not in runner.steps()
+    assert _status(conn, clip_id) == "pending_review"
+
+
+def test_a_story_with_no_words_for_a_thumbnail_keeps_the_frame_grab(
+    conn: sqlite3.Connection, media: Path, brand: Path, clips: list[Any], gates: Gates
+) -> None:
+    clip_id = seed_story(conn, media, job_id=1, rank=1, sources=clips)
+    conn.execute("UPDATE commentary_stories SET hook = '' WHERE clip_id = ?", (clip_id,))
+    runner = _run(conn, media, brand)
+    assert "still" not in runner.steps()
+    assert _status(conn, clip_id) == "pending_review"
 
 
 def test_each_short_of_the_day_takes_the_least_recently_used_palette(
@@ -653,7 +820,9 @@ def test_busy_render_slots_defer(
 REPO = Path(__file__).resolve().parents[1]
 
 
-def test_the_worst_case_counts_a_pre_cut_per_clip_and_the_thumbnail() -> None:
+def test_the_worst_case_counts_a_pre_cut_per_clip_the_thumbnail_and_the_still() -> None:
+    """The video render, the finalize budget, a pre-cut per clip, the frame grab, the
+    still's frame cut, the still (a second Chrome launch) and the gates."""
     from clipper.commentary.script import MAX_STORY_CLIPS
     from clipper.pipeline.common import STAGE_BUDGET_S
     from clipper.pipeline.quality import GATES_TIMEOUT_S
@@ -661,12 +830,17 @@ def test_the_worst_case_counts_a_pre_cut_per_clip_and_the_thumbnail() -> None:
         DEFAULT_FFMPEG_TIMEOUT_S,
         DEFAULT_FINALIZE_BUDGET_S,
         DEFAULT_RENDER_TIMEOUT_S,
+        DEFAULT_STILL_TIMEOUT_S,
+        THUMB_FRAME_TIMEOUT_S,
     )
 
+    assert (THUMB_FRAME_TIMEOUT_S, DEFAULT_STILL_TIMEOUT_S) == (30.0, 120.0)
     assert cr.COMMENTARY_WORST_CASE_S == (
         DEFAULT_RENDER_TIMEOUT_S
         + DEFAULT_FINALIZE_BUDGET_S
         + (MAX_STORY_CLIPS + 1) * DEFAULT_FFMPEG_TIMEOUT_S
+        + THUMB_FRAME_TIMEOUT_S
+        + DEFAULT_STILL_TIMEOUT_S
         + GATES_TIMEOUT_S
     )
     assert cr.COMMENTARY_WORST_CASE_S < STAGE_BUDGET_S

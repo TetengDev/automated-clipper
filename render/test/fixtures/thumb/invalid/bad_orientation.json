@@ -1,0 +1,13 @@
+{
+  "frame": "thumb/frame.jpg",
+  "icon": "brand/icon.png",
+  "orientation": "square",
+  "palette": {
+    "accent": "#00E5FF",
+    "accent2": "#8B3DFF",
+    "ink": "#0B0716",
+    "name": "cyan"
+  },
+  "schema_version": 1,
+  "text": "Five Cops Behind"
+}

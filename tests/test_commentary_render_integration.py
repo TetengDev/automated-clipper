@@ -1,10 +1,12 @@
 """A real commentary render (CLP-148a): the rendering stage end to end through Remotion and
 ffmpeg on a 28 s fixture Short (a synthetic portrait clip, a synthetic landscape clip, the
-committed Kokoro narration). Skips unless node, ffmpeg and render/node_modules are there."""
+committed Kokoro narration), with its custom thumbnail, the `CommentaryThumb` still
+(CLP-148b). Skips unless node, ffmpeg and render/node_modules are there."""
 
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import subprocess
@@ -19,7 +21,7 @@ from clipper.db import connect, migrate
 from clipper.jobs.models import Job, JobStatus
 from clipper.jobs.stages import StageContext
 from clipper.pipeline import commentary_render as cr
-from clipper.render import REMOTION_CLI
+from clipper.render import MAX_THUMB_BYTES, REMOTION_CLI
 from clipper.urls import SourceRef
 from commentary_support import insert_job, seed_story
 
@@ -70,7 +72,7 @@ def _loudness(path: Path) -> tuple[float, float]:
     return float(i.group(1)), float(peak.group(1))
 
 
-def test_a_fixture_short_renders_to_spec(tmp_path: Path) -> None:
+def test_a_fixture_short_renders_to_spec(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     conn = connect(tmp_path / "state.db")
     migrate(conn)
     insert_job(conn, 1, "2026-11-29")
@@ -80,6 +82,16 @@ def test_a_fixture_short_renders_to_spec(tmp_path: Path) -> None:
     landscape = _clip(tmp_path / "landscape.mp4", "1280x720", 15.0, 520)
     clip_id = seed_story(
         conn, media, job_id=1, rank=1, sources=[(portrait, "vertical"), (landscape, "landscape")]
+    )
+    # The landscape clip's reaction (clip time 6.0 s, inside its 2.0-14.0 excerpt) is the
+    # loudest moment: the thumbnail frames it in the landscape window.
+    conn.execute(
+        "UPDATE story_candidates SET loudness_peaks = ? WHERE source_kind = 'landscape'",
+        (json.dumps([{"t_s": 6.0, "lufs": -9.0}]),),
+    )
+    conn.execute(
+        "UPDATE commentary_stories SET script = json_set(script, '$.thumb_text', ?)",
+        ("No Plan At All",),
     )
     channel = Channel(
         account=ACCOUNT, source="twitch_clips", prompt="commentary_gaming_v1",
@@ -92,10 +104,11 @@ def test_a_fixture_short_renders_to_spec(tmp_path: Path) -> None:
     )  # fmt: skip
     ctx = StageContext(media, conn, AppConfig(), lambda: datetime(2026, 11, 29, tzinfo=UTC))
 
-    cr.render_stories(
-        job, ctx, load=lambda c: CommentaryConfig(channels=[channel]),
-        brand_dir=REPO / "assets" / "brand", render_dir=RENDER_DIR,
-    )  # fmt: skip
+    with caplog.at_level(logging.WARNING):
+        cr.render_stories(
+            job, ctx, load=lambda c: CommentaryConfig(channels=[channel]),
+            brand_dir=REPO / "assets" / "brand", render_dir=RENDER_DIR,
+        )  # fmt: skip
 
     row = conn.execute(
         "SELECT c.status, v.gate_reasons FROM clips c JOIN clip_versions v ON v.clip_id = c.id"
@@ -121,4 +134,20 @@ def test_a_fixture_short_renders_to_spec(tmp_path: Path) -> None:
     sidecar = json.loads((media / "clips" / "1" / "v1.json").read_text())
     assert sidecar["composition"] == "CommentaryShort"
     assert sidecar["edl"]["narration"]["kind"] == "generic_tts"
-    assert (media / "clips" / "1" / "v1.jpg").stat().st_size > 0
+
+    # The thumbnail is the still, not the frame grab it falls back to.
+    assert sidecar["thumbnail"]["made_by"] == "still"
+    assert sidecar["thumbnail"]["props"]["orientation"] == "landscape"
+    assert sidecar["thumbnail"]["props"]["text"] == "No Plan At All"
+    assert not [r for r in caplog.records if "custom thumbnail" in r.getMessage()]
+    thumb = media / "clips" / "1" / "v1.jpg"
+    assert thumb.read_bytes()[:3] == b"\xff\xd8\xff"  # a JPEG
+    assert 0 < thumb.stat().st_size < MAX_THUMB_BYTES
+    probe = json.loads(
+        _run(
+            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,height",
+             "-of", "json", str(thumb)]
+        ).stdout
+    )  # fmt: skip
+    (image,) = probe["streams"]
+    assert (image["codec_name"], image["width"], image["height"]) == ("mjpeg", 1080, 1920)

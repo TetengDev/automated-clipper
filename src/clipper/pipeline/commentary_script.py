@@ -38,7 +38,8 @@ hashtags, the prompt name as `prompt_version`), and a `commentary_stories` row:
 
 - `hook`: the hook card text.
 - `script`: JSON `{"lines": [{text, time_s, kind}], "cards": [{text, after_clip,
-  duration_s}]}`, lines in time order.
+  duration_s}]}`, lines in time order, plus `thumb_text` (the custom thumbnail's words,
+  CLP-148b) when the story has them.
 - `excerpts`: the clip plan, a JSON array of `{clip_id, start_s, end_s, at_s, candidate_id,
   login, url, source_kind}` (`clip_id` the Twitch clip id, `at_s` where it starts on the
   Short's timeline).
@@ -69,6 +70,7 @@ from typing import Any, NoReturn
 from clipper.commentary import discovery
 from clipper.commentary import script as sc
 from clipper.commentary.config import Channel, CommentaryConfig, CommentarySettings
+from clipper.commentary.render_plan import parse_peaks
 from clipper.db import transaction
 from clipper.jobs.models import Job, to_iso
 from clipper.jobs.queue import MAX_ATTEMPTS, hold_lease
@@ -235,19 +237,11 @@ def usable_candidates(
                 score=float(row["score"]),
                 pinned=bool(row["pinned"]),
                 view_count=int(row["view_count"]),
-                peaks=_peaks(row["loudness_peaks"]),
+                peaks=parse_peaks(row["loudness_peaks"]),
                 segments=transcript.segments,
             )
         )
     return out
-
-
-def _peaks(raw: str | None) -> tuple[tuple[float, float], ...]:
-    try:
-        peaks = json.loads(raw or "[]")
-        return tuple((float(p["t_s"]), float(p["lufs"])) for p in peaks)
-    except (ValueError, TypeError, KeyError):
-        return ()
 
 
 def lexicon(sources: Sequence[sc.Source], channel: Channel) -> sc.Lexicon:
@@ -584,10 +578,12 @@ def store_stories(
                     stamp,
                 ),
             )
-            script = {
+            script: dict[str, Any] = {
                 "lines": [line.model_dump() for line in story.lines],
                 "cards": [card.model_dump() for card in story.cards],
             }
+            if story.thumb_text:
+                script["thumb_text"] = story.thumb_text
             ctx.conn.execute(
                 "INSERT INTO commentary_stories (clip_id, version, hook, script, excerpts,"
                 " guardrails, created_at, format) VALUES (?, 1, ?, ?, ?, ?, ?, ?)",

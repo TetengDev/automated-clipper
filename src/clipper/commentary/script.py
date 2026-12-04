@@ -8,8 +8,11 @@ the first reason that applies:
    `time_s` on the Short's timeline and its `kind`, `spoken` or `callout`), optional
    `cards`, `title` (at most 70 characters), `description`, `hashtags` (3-5, specific,
    no generic reach or paid-partnership tags), `clips` (an ordered plan of
-   `{clip_id, start_s, end_s}`, where `clip_id` is a Twitch clip id) and `format`
-   (`hook_type`, `structure`, `topic`).
+   `{clip_id, start_s, end_s}`, where `clip_id` is a Twitch clip id), `format`
+   (`hook_type`, `structure`, `topic`) and `thumb_text` (the thumbnail's 2-4 words, at
+   most 24 characters). Thumbnail words never drop a story: a missing or misshapen
+   value is "", and words with a swear word or a name the story's clips do not show are
+   blanked after the clip plan (`thumb_problem`); the render then uses the hook.
 2. **The clip plan** (`make_plan`): every clip is one of the day's usable candidates, ends
    within it, and was not taken by a story kept before it; every card follows a clip of
    the plan.
@@ -41,6 +44,7 @@ seconds together. The hook card is an overlay on the first clip, so it takes no 
 from __future__ import annotations
 
 import functools
+import logging
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -56,6 +60,8 @@ from clipper.metadata import (
     links_or_mentions,
 )
 from clipper.pipeline.common import strip_control
+
+logger = logging.getLogger(__name__)
 
 HOOK_TYPES = ("question", "stakes", "quote", "bold_claim", "numbers")
 """How the hook grabs: a question to the viewer; what is at stake; the streamer's own
@@ -162,6 +168,19 @@ class Format(_Model):
 
 MAX_STORY_CLIPS = 8
 """Clips one story may use (each is pre-cut when its Short renders)."""
+MIN_THUMB_WORDS, MAX_THUMB_WORDS = 2, 4
+MAX_THUMB_CHARS = 24
+
+
+def clean_thumb_text(value: Any) -> str:
+    """The thumbnail's words, cleaned, or "" when they break the rules (2-4 words, at most
+    24 characters). A bad value never drops the story: the render then uses the hook."""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(strip_control(value).split())
+    if not MIN_THUMB_WORDS <= _words(text) <= MAX_THUMB_WORDS or len(text) > MAX_THUMB_CHARS:
+        return ""
+    return text
 
 
 class Story(_Model):
@@ -173,8 +192,12 @@ class Story(_Model):
     hashtags: list[str] = Field(min_length=MIN_HASHTAGS, max_length=MAX_HASHTAGS)
     clips: list[Excerpt] = Field(min_length=1, max_length=MAX_STORY_CLIPS)
     format: Format
+    thumb_text: str = ""
+    """The 2-4 big words on the custom thumbnail (CLP-148b); "" when missing or off the
+    rules (the render then takes the first words of the hook)."""
 
     _clean = field_validator("hook", "title", mode="before")(_text)
+    _thumb = field_validator("thumb_text", mode="before")(clean_thumb_text)
 
     @field_validator("lines")
     @classmethod
@@ -496,7 +519,8 @@ def _mentions(text: str, name: str) -> bool:
 
 
 def _script(story: Story) -> str:
-    """Our script: the hook, the lines and the cards."""
+    """Our script: the hook, the lines and the cards (not the thumbnail's words, which are
+    checked on their own: `thumb_problem`)."""
     return "\n".join(
         [story.hook, *(line.text for line in story.lines), *(c.text for c in story.cards)]
     )
@@ -553,7 +577,12 @@ def _tag_mentions(tag: str, name: str) -> bool:
 
 def ungrounded_names(story: Story, used: Sequence[Source], lexicon: Lexicon) -> list[str]:
     """Known names the story mentions that its own clips do not show."""
-    text = _script_text(story)
+    return _ungrounded(_script_text(story), story.hashtags, used, lexicon)
+
+
+def _ungrounded(
+    text: str, hashtags: Sequence[str], used: Sequence[Source], lexicon: Lexicon
+) -> list[str]:
     ground = "\n".join(
         part
         for s in used
@@ -563,7 +592,7 @@ def ungrounded_names(story: Story, used: Sequence[Source], lexicon: Lexicon) -> 
     missing = []
     for name in lexicon.names():
         key = _compact(name)
-        if not (_mentions(text, name) or any(_tag_mentions(t, name) for t in story.hashtags)):
+        if not (_mentions(text, name) or any(_tag_mentions(t, name) for t in hashtags)):
             continue
         if key in ground_keys or _mentions(ground, name):
             continue
@@ -627,6 +656,20 @@ def profanity_problem(story: Story, known: Iterable[str] = ()) -> str | None:
     return None
 
 
+def thumb_problem(story: Story, used: Sequence[Source], lexicon: Lexicon) -> str | None:
+    """Why the thumbnail's words cannot be used (a swear word, or a known name the story's
+    clips do not show), or None. Never a reason to drop the story: `check_story` blanks
+    the words and the render uses the hook."""
+    if not story.thumb_text:
+        return None
+    if _profanity().contains_profanity(story.thumb_text):
+        return "profanity"
+    missing = _ungrounded(story.thumb_text, (), used, lexicon)
+    if missing:
+        return f"names not in its clips: {', '.join(missing)}"
+    return None
+
+
 def rotation_problem(fmt: Mapping[str, Any], recent: Sequence[Mapping[str, Any]]) -> str | None:
     """`recent`: the formats of the channel's latest Shorts, most recent first."""
     window = list(recent)[:ROTATION_WINDOW]
@@ -658,6 +701,11 @@ def check_story(
     """Every check but rotation's history update; raises Rejected with the reason."""
     story = parse_story(raw)
     plan, used = make_plan(story, sources, taken)
+    thumb = thumb_problem(story, used, lexicon)
+    if thumb:
+        logger.info("thumbnail words %r dropped (%s); the thumbnail uses the hook",
+                    story.thumb_text, thumb)  # fmt: skip
+        story = story.model_copy(update={"thumb_text": ""})
     for problem in (
         length_problem(story),
         clips_first_problem(plan),

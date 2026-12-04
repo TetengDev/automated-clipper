@@ -1,0 +1,97 @@
+{
+  "$defs": {
+    "Palette": {
+      "additionalProperties": false,
+      "properties": {
+        "accent": {
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "title": "Accent",
+          "type": "string"
+        },
+        "accent2": {
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "title": "Accent2",
+          "type": "string"
+        },
+        "ink": {
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "title": "Ink",
+          "type": "string"
+        },
+        "name": {
+          "enum": [
+            "yellow",
+            "cyan",
+            "purple"
+          ],
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "accent",
+        "accent2",
+        "ink"
+      ],
+      "title": "Palette",
+      "type": "object"
+    }
+  },
+  "$id": "https://clipper.local/schema/commentary_thumb.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Props of the Remotion `CommentaryThumb` still (1080x1920, JPEG).",
+  "properties": {
+    "frame": {
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$",
+      "title": "Frame",
+      "type": "string"
+    },
+    "icon": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Icon"
+    },
+    "orientation": {
+      "enum": [
+        "vertical",
+        "landscape"
+      ],
+      "title": "Orientation",
+      "type": "string"
+    },
+    "palette": {
+      "$ref": "#/$defs/Palette"
+    },
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "text": {
+      "maxLength": 24,
+      "minLength": 1,
+      "pattern": "^\\S+(?: \\S+){1,3}$",
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "frame",
+    "orientation",
+    "text",
+    "palette"
+  ],
+  "title": "CommentaryThumbProps",
+  "type": "object"
+}

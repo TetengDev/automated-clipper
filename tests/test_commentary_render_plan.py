@@ -77,6 +77,7 @@ def _plan(**over: Any) -> rp.ShortPlan:
         over.pop("palette", "yellow"),
         over.pop("brand", BRAND),
         narration_src="narration.wav",
+        **over,
     )
 
 
@@ -90,11 +91,23 @@ def test_committed_schema_matches_model() -> None:
     assert SCHEMA_FILE.read_text() == rp.dump_json_schema()
 
 
+def _fixture_plan() -> rp.ShortPlan:
+    """The plan the vitest fixture holds: the fixture story with one face zoom (in clip 1)
+    and its callout in the upper slot, so ajv and `zoomErrors` check real Python output."""
+    zoom = rp.Zoom(
+        start_frame=540, duration_frames=42, ease_in_frames=8, ease_out_frames=7,
+        scale=1.6, tx_px=-209.26, ty_px=-17.05,
+        face=rp.FaceBox(x=0.3078, y=0.1723, w=0.2516, h=0.1415),
+    )  # fmt: skip
+    return _plan(zooms=(zoom,), callout_slots={0: "upper"})
+
+
 def test_the_vitest_fixture_is_this_plan() -> None:
     """render/test/fixtures/commentary/plan.json is what the TypeScript side validates.
     Regenerate it with the snippet in render/test/commentary.test.ts."""
     committed = json.loads((REPO / "render/test/fixtures/commentary/plan.json").read_text())
-    assert committed == _plan().props.model_dump(mode="json")
+    assert committed == _fixture_plan().props.model_dump(mode="json")
+    assert committed["zooms"] and committed["callouts"][0]["slot"] == "upper"
 
 
 def test_props_round_trip_through_json() -> None:
@@ -368,6 +381,106 @@ def test_sfx_are_spaced_and_end_before_the_short_does() -> None:
     times = [e.at_s for e in _plan().props.sfx]
     assert all(b - a >= rp.SFX_MIN_SPACING_S - 1e-9 for a, b in zip(times, times[1:], strict=False))
     assert all(0 <= t <= 28.0 - 0.5 for t in times)
+
+
+def _zoom(start_frame: int = 300, **over: Any) -> rp.Zoom:
+    fields: dict[str, Any] = {
+        "start_frame": start_frame,
+        "duration_frames": 42,
+        "ease_in_frames": 8,
+        "ease_out_frames": 7,
+        "scale": 1.6,
+        "tx_px": -209.26,
+        "ty_px": -17.05,
+        "face": rp.FaceBox(x=0.3078, y=0.1723, w=0.2516, h=0.1415),
+    }
+    return rp.Zoom(**{**fields, **over})
+
+
+def test_each_zoom_punches_in_with_a_whoosh() -> None:
+    events = _plan(zooms=(_zoom(150), _zoom(600))).props.sfx
+    for start in (5.0, 20.0):
+        assert any(e.src == rp.WHOOSH and abs(e.at_s - start) < 1e-6 for e in events), start
+
+
+def test_zoom_whooshes_keep_five_to_seven_sfx_per_ten_seconds() -> None:
+    zooms = (_zoom(100), _zoom(200), _zoom(290), _zoom(500), _zoom(600), _zoom(700))
+    times = [e.at_s for e in _plan(zooms=zooms).props.sfx]
+    for start in (0.0, 10.0):
+        count = sum(1 for t in times if start <= t < start + 10.0)
+        assert 5 <= count <= 7, (start, count)
+
+
+def test_a_zoom_whoosh_outranks_the_filler_clicks() -> None:
+    plain = _plan().props.sfx
+    clicks = [e.at_s for e in plain if e.src == rp.CLICK and 20.0 <= e.at_s < 26.0]
+    assert clicks  # the window is filled with clicks today
+    t = clicks[0]
+    events = _plan(zooms=(_zoom(round(t * FPS)),)).props.sfx
+    assert any(e.src == rp.WHOOSH and abs(e.at_s - round(t * FPS) / FPS) < 1e-6 for e in events)
+
+
+def test_a_zoom_whoosh_wins_over_a_callout_pop_next_to_it() -> None:
+    """Within SFX_MIN_SPACING_S of each other a cut's whoosh beats a zoom's, and a zoom's
+    beats a callout's pop."""
+    events = rp.plan_sfx(
+        runtime_s=30.0, cuts=[10.0], callouts=[14.9], cards=[], end_card_s=None, fills=[],
+        under=[], zooms=[10.0, 15.0],
+    )  # fmt: skip
+    at = {round(e.at_s, 3): e.src for e in events}
+    assert at[9.9] == rp.WHOOSH and 10.0 not in at  # the cut's whoosh
+    assert at[15.0] == rp.WHOOSH and 14.9 not in at  # the zoom's, not the pop
+    for start in (0.0, 10.0, 20.0):
+        count = sum(1 for e in events if start <= e.at_s < start + 10.0)
+        assert 5 <= count <= 7, (start, count)
+
+
+def test_the_zooms_are_in_the_props_in_time_order() -> None:
+    props = _plan(zooms=(_zoom(600), _zoom(150))).props
+    assert [z.start_frame for z in props.zooms] == [150, 600]
+
+
+def test_a_callout_can_move_to_the_upper_slot() -> None:
+    props = _plan(callout_slots={0: "upper"}).props
+    assert [c.slot for c in props.callouts] == ["upper"]
+    assert [c.slot for c in _plan().props.callouts] == ["middle"]
+
+
+def test_props_stored_before_face_zooms_still_validate() -> None:
+    data = _plan().props.model_dump(mode="json")
+    del data["zooms"]
+    for c in data["callouts"]:
+        del c["slot"]
+    props = rp.parse_props(json.dumps(data))
+    assert props.zooms == () and [c.slot for c in props.callouts] == ["middle"]
+
+
+@pytest.mark.parametrize(
+    ("zooms", "message"),
+    [
+        ((_zoom(400),), "inside one clip segment"),  # 400-442 runs from clip 0 into the card
+        ((_zoom(460),), "inside one clip segment"),  # in the card
+        ((_zoom(300), _zoom(320)), "must not overlap"),
+        ((_zoom(600), _zoom(300)), "must not overlap"),
+        ((_zoom(300, ease_in_frames=30, ease_out_frames=20),), "eases"),
+        ((_zoom(50),), "under the hook card"),  # the hook card covers frames 0-60
+        ((_zoom(760),), "end card"),  # 760-802 runs into the end card (795)
+    ],
+)
+def test_props_reject_a_zoom_off_its_clip(zooms: tuple[rp.Zoom, ...], message: str) -> None:
+    data = _plan().props.model_dump(mode="json")
+    data["zooms"] = [z.model_dump(mode="json") for z in zooms]
+    with pytest.raises(ValidationError, match=message):
+        rp.parse_props(json.dumps(data))
+
+
+def test_props_reject_an_upper_callout_under_the_hook_card() -> None:
+    data = _plan().props.model_dump(mode="json")
+    data["callouts"][0].update(start_s=1.0, slot="upper")
+    with pytest.raises(ValidationError, match="upper callout"):
+        rp.parse_props(json.dumps(data))
+    data["callouts"][0]["slot"] = "middle"
+    rp.parse_props(json.dumps(data))
 
 
 def test_the_plan_is_deterministic() -> None:

@@ -22,7 +22,11 @@ whole frames the way `clipper.edl.frames` does, so the segments add up to the ru
   transcript shifted onto the Short. While one of our lines is on screen it has the band:
   streamer words under it are not shown.
 - **Callouts** (our `callout` lines) are yellow stamps at 30-44 % of the height, so a
-  callout and a white streamer caption can share a frame.
+  callout and a white streamer caption can share a frame. One over a zoomed face moves to
+  the upper slot (about 15-26 %) when that clears it (`callout_slots`, CLP-148b).
+- **Face zooms** (`zooms`, CLP-148b part 2): at the loudest reactions the clip punches in
+  on the streamer's face (`clipper.commentary.face_zoom` plans them from the faces the
+  rendering stage finds); each gets a whoosh. Props stored before them have none.
 - **Audio**: each clip's own audio, ducked by DUCK_DB under our spoken lines and under the
   end card; the narration track; synthesized SFX (`clipper.commentary.sfx`) at 5-7 per
   10 s (owner, 2026-11-20 and 2026-11-29), a whoosh on each cut, a pop on each callout
@@ -44,13 +48,13 @@ from __future__ import annotations
 import json
 import math
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from clipper.edl import EDL, HookStyle, parse_edl
+from clipper.edl import EDL, FPS, HookStyle, frames, parse_edl
 
 SCHEMA_VERSION = 1
 MIN_DURATION_S, MAX_DURATION_S = 1.0, 60.0
@@ -185,6 +189,36 @@ class Callout(_Strict):
     text: str = Field(min_length=1, max_length=60, pattern=r"\S")
     start_s: Seconds
     duration_s: float = Field(gt=0, le=CALLOUT_MAX_S)
+    slot: Literal["middle", "upper"] = "middle"
+    """`middle`: centred at 33 % of the height; `upper`: at 20 %, clear of a zoomed face
+    (CLP-148b, `clipper.commentary.face_zoom.callout_slots`)."""
+
+
+class FaceBox(_Strict):
+    """A face, in fractions of what the zoom transforms (the frame, or the landscape
+    window)."""
+
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    w: float = Field(ge=0, le=1)
+    h: float = Field(ge=0, le=1)
+
+
+class Zoom(_Strict):
+    """A face zoom (CLP-148b, `clipper.commentary.face_zoom`): over `duration_frames` from
+    `start_frame` (frames of the Short), the clip (a vertical clip's full frame, or the
+    landscape window) eases to `translate(tx_px, ty_px) scale(scale)` with transform-origin
+    0 0 over `ease_in_frames`, holds, and eases back over `ease_out_frames`."""
+
+    start_frame: int = Field(ge=0, le=round(MAX_DURATION_S * FPS))
+    duration_frames: int = Field(gt=0, le=90)
+    ease_in_frames: int = Field(ge=1, le=30)
+    ease_out_frames: int = Field(ge=1, le=30)
+    scale: float = Field(ge=1, le=5)
+    tx_px: float = Field(ge=-10000, le=10000)
+    ty_px: float = Field(ge=-10000, le=10000)
+    face: FaceBox
+    """The face at rest (for checks and the review peek)."""
 
 
 class Span(_Strict):
@@ -238,6 +272,7 @@ class CommentaryProps(_Strict):
     watermark: Watermark | None
     end_card: EndCard | None
     progress_bar: bool
+    zooms: tuple[Zoom, ...] = Field(default=(), max_length=24)
 
     @model_validator(mode="after")
     def _check(self) -> CommentaryProps:
@@ -280,7 +315,36 @@ class CommentaryProps(_Strict):
             raise ValueError("the end card must cover the end of the Short")
         if self.hook is not None and self.hook.duration_s > self.duration_s:
             raise ValueError("the hook must not outlast the Short")
+        self._check_zooms()
         return self
+
+    def _check_zooms(self) -> None:
+        """Zooms in time order, apart, each inside one clip segment (on whole frames),
+        after the hook card and before the end card, its eases inside it; no callout in
+        the upper slot under the hook card (CLP-148b; mirrored in validate.ts)."""
+        clips = [
+            (frames(s.at_s), frames(s.at_s + s.duration_s))
+            for s in self.segments
+            if isinstance(s, ClipSegment)
+        ]
+        hook_end = self.hook.duration_s if self.hook is not None else 0.0
+        end_card = frames(self.end_card.start_s) if self.end_card is not None else None
+        end = -1
+        for z in self.zooms:
+            last = z.start_frame + z.duration_frames
+            if z.start_frame < end:
+                raise ValueError("zooms must be sorted and must not overlap")
+            end = last
+            if z.ease_in_frames + z.ease_out_frames > z.duration_frames:
+                raise ValueError("a zoom's eases must fit inside it")
+            if not any(a <= z.start_frame and last <= b for a, b in clips):
+                raise ValueError("a zoom must sit inside one clip segment")
+            if z.start_frame < frames(hook_end):
+                raise ValueError("a zoom must not start under the hook card")
+            if end_card is not None and last > end_card:
+                raise ValueError("a zoom must end before the end card")
+        if any(c.slot == "upper" and c.start_s < hook_end - _EPS for c in self.callouts):
+            raise ValueError("an upper callout must not show under the hook card")
 
 
 def parse_props(data: str | bytes) -> CommentaryProps:
@@ -581,9 +645,11 @@ def plan_sfx(
     end_card_s: float | None,
     fills: Sequence[Sequence[float]],
     under: Sequence[tuple[float, float]],
+    zooms: Iterable[float] = (),
 ) -> list[Sfx]:
     """SFX at 5-7 per 10 s window (a shorter last window pro rata): a whoosh just before
-    each cut, a pop on each callout and card, a ding when the end card lands, then clicks
+    each cut and on each face-zoom punch-in (`zooms`, CLP-148b), a pop on each callout and
+    card, a ding when the end card lands, then clicks
     on `fills` (lists of candidate times, best first) and, if those run out, on an even
     grid, until each window has its target. Never two within SFX_MIN_SPACING_S, none in
     the last SFX_TAIL_S. Quieter under `under` spans (our voice, the end card)."""
@@ -593,11 +659,13 @@ def plan_sfx(
     def fits(t: float) -> bool:
         return 0.0 <= t <= last and all(abs(t - e.at_s) >= SFX_MIN_SPACING_S - _EPS for e in events)
 
+    # Rank: what wins a clash (closer than SFX_MIN_SPACING_S) and a full window's cap.
     base = [(t - CUT_LEAD_S, WHOOSH, 0) for t in cuts]
-    base += [(t, POP, 1) for t in callouts]
-    base += [(t + 0.2, POP, 1) for t in cards]
+    base += [(t, WHOOSH, 1) for t in zooms]
+    base += [(t, POP, 2) for t in callouts]
+    base += [(t + 0.2, POP, 2) for t in cards]
     if end_card_s is not None:
-        base.append((end_card_s, DING, 1))
+        base.append((end_card_s, DING, 2))
     for t, src, rank in sorted(base, key=lambda e: (e[2], e[0])):
         t = round(t, 3)
         if fits(t):
@@ -615,7 +683,7 @@ def plan_sfx(
         for extra in inside[cap:]:
             events.remove(extra)
         grid = [start + (i + 0.5) * (end - start) / 12 for i in range(12)]
-        for rank, pool in enumerate([*fills, grid], start=2):
+        for rank, pool in enumerate([*fills, grid], start=3):
             while sum(1 for e in events if start <= e.at_s < end) < want:
                 options = [round(t, 3) for t in pool if start <= t < end and fits(round(t, 3))]
                 if not options:
@@ -641,10 +709,15 @@ def plan_short(
     *,
     narration_src: str,
     clip_name: Callable[[int], str] = lambda i: f"clips/{i}.mp4",
+    zooms: Sequence[Zoom] = (),
+    callout_slots: Mapping[int, Literal["middle", "upper"]] | None = None,
 ) -> ShortPlan:
     """The props of one Short, and the excerpts to pre-cut for it. Times are in ms (3 dp):
     the runtime scripting stored (from unrounded excerpt times) is rounded once, each
-    segment starts where the one before ends, and the last one ends at the runtime."""
+    segment starts where the one before ends, and the last one ends at the runtime.
+
+    `zooms` are the Short's face zooms and `callout_slots` moves callouts (by index) off
+    faces (CLP-148b, `clipper.commentary.face_zoom`); without them the Short has neither."""
     runtime = round(story.runtime_s, 3)
     items = _timeline(story)
     segments: list[ClipSegment | CardSegment] = []
@@ -684,7 +757,11 @@ def plan_short(
             )
         )
     captions = _captions(story, voice, clips, runtime)
-    callouts = _callouts(voice, runtime)
+    callouts = [
+        c.model_copy(update={"slot": (callout_slots or {}).get(i, c.slot)})
+        for i, c in enumerate(_callouts(voice, runtime))
+    ]
+    zooms = sorted(zooms, key=lambda z: z.start_frame)
     end_card_s = round(max(0.0, runtime - END_CARD_S), 3)
     spoken = [
         Span(start_s=round(line.start_s, 4), end_s=round(min(line.end_s, runtime), 4))
@@ -705,6 +782,7 @@ def plan_short(
         end_card_s=end_card_s,
         fills=fills,
         under=[(s.start_s, s.end_s) for s in spans],
+        zooms=[round(z.start_frame / FPS, 3) for z in zooms],
     )
     hook_text = " ".join(story.hook.split())[:120]
     props = CommentaryProps(
@@ -735,6 +813,7 @@ def plan_short(
             icon=brand.icon,
         ),  # fmt: skip
         progress_bar=True,
+        zooms=tuple(zooms),
     )
     starts = [w.start_s for c in captions for w in c.words]
     return ShortPlan(props, tuple(precuts), min(starts) if starts else None)

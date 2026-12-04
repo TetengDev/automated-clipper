@@ -9,17 +9,25 @@ the script cards, our captions in yellow and the streamer's in white, callouts, 
 SFX, the channel's watermark (when on) and the end card, in the least recently used brand
 palette of the channel's latest Shorts. `clipper.render.stage_commentary` pre-cuts the
 clips, renders the `CommentaryShort` composition and masters it to -13 LUFS, true peak at
-most -1 dBTP. The thumbnail (CLP-148b) is the `CommentaryThumb` still
-(`clipper.commentary.thumb`): the frame 0.2 s before the loudest `loudness_peaks` moment
-inside a used clip, the script's `thumb_text` (else 2-4 whole words from the start of the
-hook) in the Short's palette, and the channel icon. It renders after the video, in the
-same render slot; if it fails, times out or is 2 MB or more, the mid-hook frame grab stays
-the thumbnail, with one warning, and the Short goes on. A stage budget spent at the still
-is not a thumbnail problem: it stops the render like any other step (StageTimeout). The
-quality gates run with the commentary targets (-13 LUFS, speech within 0.3 s). Then one
-transaction, fenced on the job's lease (CLP-66), attaches the render to version 1
-(`clips_repo.attach_render`: `pending_review`, or `needs_attention` when a gate failed; the
-palette joins the story's `format`) and publishes `clips/<rank>/v<version>.{mp4,jpg,json}`.
+most -1 dBTP. Before that, face zooms (CLP-148b part 2, `clipper.commentary.face_zoom`):
+the loudest `loudness_peaks` moments punch in on the streamer's face, found by one hardened
+detection child per used clip with a zoom moment or a callout
+(`clipper.commentary.face_detect`; all of a Short's children share FACE_DETECT_BUDGET_S),
+and callouts over a face move up; a zoom whose face a callout covers wherever it goes is
+dropped. Any detection failure (a child failing or timing out, the face model missing)
+means no zooms in that clip and one warning per Short (one per stage run for a missing
+model); zooms never fail, retry or archive a Short. The thumbnail (CLP-148b) is the
+`CommentaryThumb` still (`clipper.commentary.thumb`): the frame 0.2 s before the loudest
+`loudness_peaks` moment inside a used clip, the script's `thumb_text` (else 2-4 whole words
+from the start of the hook) in the Short's palette, and the channel icon. It renders after
+the video, in the same render slot; if it fails, times out or is 2 MB or more, the mid-hook
+frame grab stays the thumbnail, with one warning, and the Short goes on. A stage budget
+spent at the still is not a thumbnail problem: it stops the render like any other step
+(StageTimeout). The quality gates run with the commentary targets (-13 LUFS, speech within
+0.3 s). Then one transaction, fenced on the job's lease (CLP-66), attaches the render to
+version 1 (`clips_repo.attach_render`: `pending_review`, or `needs_attention` when a gate
+failed; the palette joins the story's `format`) and publishes
+`clips/<rank>/v<version>.{mp4,jpg,json}`.
 
 Failures reuse the clip render stage's machinery (`clipper.pipeline.render_clips`): one
 render slot of `max_concurrent_renders` shared with clip renders (busy: `Deferred`), a
@@ -50,6 +58,7 @@ import contextlib
 import json
 import logging
 import sqlite3
+import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -64,6 +73,8 @@ from clipper.clips_repo import (
     attach_render,
 )
 from clipper.commentary import discovery, sfx, thumb
+from clipper.commentary import face_detect as fd
+from clipper.commentary import face_zoom as fz
 from clipper.commentary import render_plan as rp
 from clipper.commentary.config import (
     Channel,
@@ -71,6 +82,7 @@ from clipper.commentary.config import (
     default_brand_dir,
 )
 from clipper.commentary.script import MAX_STORY_CLIPS
+from clipper.edl import FPS
 from clipper.jobs.models import Job
 from clipper.jobs.queue import MAX_ATTEMPTS, JobConflict, backoff
 from clipper.jobs.stages import Deferred, PermanentError, StageContext, StageDef
@@ -83,6 +95,8 @@ from clipper.pipeline.common import (
     strip_control,
 )
 from clipper.pipeline.quality import GATES_TIMEOUT_S, check_clip
+from clipper.pipeline.reframe import MODEL_TIMEOUT_S as FACE_MODEL_TIMEOUT_S
+from clipper.pipeline.reframe import ensure_model as ensure_face_model
 from clipper.pipeline.render_clips import (
     FAILING_MARKER,
     MAX_REASON_CHARS,
@@ -108,7 +122,9 @@ from clipper.render import (
     RenderError,
     Runner,
     ThumbStill,
+    child_env,
     run_process,
+    sigterm_as_exit,
     stage_commentary,
 )
 
@@ -123,16 +139,22 @@ VOICE_JSON = "voice.json"
 ICON_PUBLIC = "brand/icon.png"
 RECENT_PALETTES = 5
 """How many of the channel's latest Shorts the palette rotation looks at."""
+FACE_DETECT_BUDGET_S = 240.0
+"""All of one Short's face detection children together (CLP-148b part 2): each gets
+`min(DETECT_TIMEOUT_S, what is left)`; a child that would start with none left fails like
+any other (no zooms in its clip)."""
 COMMENTARY_WORST_CASE_S = (
     DEFAULT_RENDER_TIMEOUT_S + DEFAULT_FINALIZE_BUDGET_S
     + (MAX_STORY_CLIPS + 1) * DEFAULT_FFMPEG_TIMEOUT_S
     + THUMB_FRAME_TIMEOUT_S + DEFAULT_STILL_TIMEOUT_S
+    + FACE_MODEL_TIMEOUT_S + FACE_DETECT_BUDGET_S
     + GATES_TIMEOUT_S
 )  # fmt: skip
 """Remotion (900 s), the finalize budget (600 s), a pre-cut per clip and the frame grab
 (300 s each), the still's frame cut (30 s), the thumbnail still (120 s, a second Chrome
-launch, CLP-148b) and the gates (180 s). A Short starts only with this much of the stage
-budget left; each step's timeout is cut to what is left
+launch, CLP-148b), the face model fetch (30 s), the Short's face detection (240 s shared
+by its children, CLP-148b part 2) and the gates (180 s): 4800 s. A Short starts only with
+this much of the stage budget left; each step's timeout is cut to what is left
 (`stage_commentary(step_timeout=...)`)."""
 assert COMMENTARY_WORST_CASE_S < STAGE_BUDGET_S, "a stage run must fit at least one Short"
 
@@ -263,6 +285,114 @@ def _thumb(
     )
 
 
+class _FaceFinder:
+    """The faces at given times of one clip (`clipper.commentary.face_detect.find_faces`)
+    through the stage's runner. The face model is checked (fetched once if missing) on
+    first use; a missing model is told once per stage run, not once per Short."""
+
+    def __init__(self, runner: Runner, deadline: Deadline) -> None:
+        self.runner, self.deadline = runner, deadline
+        self._model: Path | None = None
+        self._checked = self.told_missing = False
+
+    def model(self) -> Path | None:
+        if not self._checked:
+            self._model = ensure_face_model(timeout_s=self.deadline.timeout(FACE_MODEL_TIMEOUT_S))
+            self._checked = True
+        return self._model
+
+    def __call__(
+        self, source: Path, orientation: fd.Orientation, times: Sequence[float], timeout_s: float
+    ) -> list[list[fd.Face]]:
+        model = self.model()
+        if model is None:
+            raise fd.FaceDetectionError("the face model is missing")
+        with tempfile.TemporaryDirectory(prefix="clipper-faces-") as tmp:
+            return fd.find_faces(
+                model, source, orientation, times,
+                runner=self.runner, env=child_env(Path(tmp)), timeout_s=timeout_s,
+            )  # fmt: skip
+
+
+def _found_faces(
+    story: _Story,
+    wanted: dict[int, tuple[fd.Orientation, set[float]]],
+    sources: Sequence[Path],
+    find: _FaceFinder,
+) -> dict[int, dict[float, list[fd.Face]]]:
+    """The faces at the wanted times of each clip: one child per clip, all of them within
+    FACE_DETECT_BUDGET_S, under `sigterm_as_exit` (docker stop kills the child's process
+    group and removes its temp dir). A failed clip is left out; one warning lists them. A
+    spent stage budget (StageTimeout) stops the render like any other step."""
+    clock = find.deadline.clock
+    ends = clock() + FACE_DETECT_BUDGET_S
+    found: dict[int, dict[float, list[fd.Face]]] = {}
+    failed: list[str] = []
+    with sigterm_as_exit():
+        for src_index, (orientation, times) in sorted(wanted.items()):
+            asked = sorted(times)
+            try:
+                left = ends - clock()
+                if left <= 1.0:
+                    raise fd.FaceDetectionError("the Short's face detection budget is spent")
+                timeout_s = find.deadline.timeout(min(fd.DETECT_TIMEOUT_S, left))
+                faces = find(sources[src_index], orientation, asked, timeout_s)
+            except StageTimeout:
+                raise
+            except Exception as exc:  # never BaseException: SIGTERM (SystemExit) still stops us
+                lines = str(exc).splitlines()
+                reason = redact(strip_control(lines[0] if lines else type(exc).__name__))
+                failed.append(f"clip {src_index + 1}: {reason}")
+                continue
+            found[src_index] = dict(zip(asked, faces, strict=True))
+    if failed:
+        logger.warning(
+            "Short %s: no face zooms in %s", story.rank, "; ".join(failed)[:MAX_REASON_CHARS]
+        )
+    return found
+
+
+def _face_zooms(
+    story: _Story,
+    story_input: rp.StoryInput,
+    plan: rp.ShortPlan,
+    sources: Sequence[Path],
+    find: _FaceFinder,
+) -> tuple[list[rp.Zoom], dict[int, Any]]:
+    """The Short's face zooms and the callouts to move off faces. One detection child per
+    clip with a zoom moment or a callout (`_found_faces`); a failed child means no zooms
+    in that clip and no faces under its callouts."""
+    moments = fz.zoom_moments(story_input, plan)
+    probes = fz.callout_probes(plan)
+    wanted: dict[int, tuple[fd.Orientation, set[float]]] = {}
+    for src_index, orientation, times in [
+        *((m.src_index, m.orientation, m.sample_times) for m in moments),
+        *((p.src_index, p.orientation, (p.time_s,)) for p in probes),
+    ]:
+        wanted.setdefault(src_index, (orientation, set()))[1].update(times)
+    if not wanted:
+        return [], {}
+    if find.model() is None:
+        if not find.told_missing:
+            logger.warning("no face zooms in this run: the face model is missing")
+            find.told_missing = True
+        return [], {}
+    found = _found_faces(story, wanted, sources, find)
+    hook = plan.props.hook
+    slots, zooms = fz.place_callouts(
+        plan.props.callouts,
+        hook.duration_s if hook is not None else 0.0,
+        fz.resolve_zooms(moments, found),
+        fz.callout_sightings(plan, found),
+    )
+    for zoom, g in zooms:
+        logger.info(
+            "Short %s: face zoom at %.2f s, %.2fx, face %.0f%% high at (%.2f, %.2f)",
+            story.rank, zoom.start_frame / FPS, g.scale, g.face_h * 100, *g.face_centre,
+        )  # fmt: skip
+    return [z for z, _ in zooms], dict(slots)
+
+
 def _story_input(
     conn: sqlite3.Connection, media_dir: Path, story: _Story
 ) -> tuple[rp.StoryInput, list[Path]]:
@@ -390,6 +520,7 @@ def _render_stories(
     left_out: list[tuple[_Story, str, Path]] = []
     retry: RenderError | None = None
     rendered = counted = worst = 0
+    find = _FaceFinder(runner, deadline)
     order = sorted(
         stories,
         key=lambda s: _try_order(_failures(_marker(ctx.media_dir, s.rank))[0]),
@@ -405,7 +536,7 @@ def _render_stories(
             if deadline.remaining() < COMMENTARY_WORST_CASE_S:
                 raise StageTimeout(f"stage budget left too small for Short {rank}; resuming later")
             staged, plan, reasons = _render_one(
-                job, ctx, story, brand, icon, deadline, runner, render_dir
+                job, ctx, story, brand, icon, deadline, runner, render_dir, find
             )
         except _LeftOut as exc:
             reason = redact(strip_control(str(exc)))
@@ -572,6 +703,7 @@ def _render_one(
     deadline: Deadline,
     runner: Runner,
     render_dir: Path | None,
+    find: _FaceFinder,
 ) -> tuple[Any, rp.ShortPlan, list[str]]:
     rank, version = story.rank, story.version
     voice_dir = ctx.media_dir / "clips" / str(rank) / VOICE_DIR / f"v{version}"
@@ -591,11 +723,25 @@ def _render_one(
     except (ValidationError, ValueError) as exc:
         first = str(exc).splitlines()
         raise _LeftOut(f"the Short cannot be planned: {first[0] if first else exc!r}") from None
+    try:
+        zooms, slots = _face_zooms(story, story_input, plan, sources, find)
+        if zooms or slots:
+            plan = rp.plan_short(
+                story_input, voice, palette, brand, narration_src=NARRATION,
+                zooms=zooms, callout_slots=slots,
+            )  # fmt: skip
+    except StageTimeout:
+        raise
+    except Exception as exc:  # the Short goes on without zooms; never BaseException (SIGTERM)
+        lines = str(exc).splitlines()
+        reason = redact(strip_control(lines[0] if lines else type(exc).__name__))
+        logger.warning("Short %s: face zooms dropped: %s", rank, reason[:MAX_REASON_CHARS])
     props = plan.props.model_dump(mode="json")
     staged = stage_commentary(
         props,
         ctx.media_dir / "clips" / str(rank),
         precuts=[(sources[p.src_index], p.name, p.in_s, p.duration_s) for p in plan.precuts],
+        wide_precuts=fz.wide_precuts(plan),
         copies={NARRATION: narration, ICON_PUBLIC: icon},
         write_public=sfx.write_sfx,
         edl=summary,

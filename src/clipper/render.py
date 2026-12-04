@@ -33,7 +33,7 @@ import shutil
 import signal
 import subprocess
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import accumulate
@@ -53,6 +53,9 @@ Runner = Callable[..., subprocess.CompletedProcess[str]]
 COMPOSITION_ID = "Clip"
 SEGMENT_NAME = "segment.mp4"
 SEGMENT_MAX_WIDTH = 1080
+ZOOM_SEGMENT_MAX_WIDTH = 1920
+"""A commentary landscape clip with a face zoom is pre-cut at up to this width (CLP-148b):
+a 5x zoom into a corner facecam would otherwise be upscaled from 1080 px."""
 SEGMENT_CRF = "18"
 REMOTION_CLI = Path("node_modules/@remotion/cli/remotion-cli.js")
 # Input hardening for every ffmpeg read: local files only, container demuxers we expect.
@@ -263,9 +266,10 @@ def _raise_system_exit(signum: int, frame: object) -> None:
 
 
 @contextlib.contextmanager
-def _sigterm_as_exit() -> Iterator[None]:
-    """While rendering, turn SIGTERM (docker stop) into SystemExit so run_process kills the
-    child process group and the work dir is cleaned up. Restores the previous handler."""
+def sigterm_as_exit() -> Iterator[None]:
+    """While rendering (or running another child, such as commentary face detection), turn
+    SIGTERM (docker stop) into SystemExit so run_process kills the child process group and
+    the work dir is cleaned up. Restores the previous handler."""
     try:
         previous = signal.signal(signal.SIGTERM, _raise_system_exit)
     except ValueError:  # not the main thread: leave signal handling to the owner
@@ -329,8 +333,16 @@ def _run(
     return proc
 
 
-def precut_argv(ffmpeg: str, src: Path, dst: Path, in_s: float, duration_s: float) -> list[str]:
-    """Frame-accurate cut (input seek + re-encode) to CFR 30 fps, <= 1080 px wide."""
+def precut_argv(
+    ffmpeg: str,
+    src: Path,
+    dst: Path,
+    in_s: float,
+    duration_s: float,
+    *,
+    max_width: int = SEGMENT_MAX_WIDTH,
+) -> list[str]:
+    """Frame-accurate cut (input seek + re-encode) to CFR 30 fps, <= `max_width` px wide."""
     return [
         ffmpeg,
         "-hide_banner",
@@ -348,7 +360,7 @@ def precut_argv(ffmpeg: str, src: Path, dst: Path, in_s: float, duration_s: floa
         "-map",
         "0:a:0?",
         "-vf",
-        f"scale='min({SEGMENT_MAX_WIDTH},iw)':-2,fps={FPS}",
+        f"scale='min({max_width},iw)':-2,fps={FPS}",
         "-c:v",
         "libx264",
         "-preset",
@@ -738,7 +750,7 @@ def stage_clip(
     thumb = out_dir / f"{basename}.jpg"
     sidecar = out_dir / f"{basename}.json"
 
-    with _sigterm_as_exit():
+    with sigterm_as_exit():
         started = time.monotonic()
         _prepare_work_dir(work_dir)
         env = child_env(work_dir / "tmp")
@@ -1106,6 +1118,7 @@ def stage_commentary(
     edl: EDL,
     write_public: Callable[[Path], object] | None = None,
     sidecar_extra: Mapping[str, Any] | None = None,
+    wide_precuts: Collection[str] = frozenset(),
     thumbnail_at_s: float = 1.0,
     thumb: ThumbStill | None = None,
     runner: Runner = run_process,
@@ -1124,8 +1137,10 @@ def stage_commentary(
 
     `props` are the composition's props (`clipper.commentary.render_plan`, validated).
     `precuts` are (source, public path, in_s, duration_s): each streamer clip is cut to CFR
-    30 fps into the public dir. `copies` maps public paths to files copied there (the
-    narration, the channel icon; copied, as Remotion refuses symlinks). `write_public`
+    30 fps into the public dir, at most SEGMENT_MAX_WIDTH px wide, or ZOOM_SEGMENT_MAX_WIDTH
+    for the public paths in `wide_precuts` (CLP-148b face zooms). `copies` maps public
+    paths to files copied there (the narration, the channel icon; copied, as Remotion
+    refuses symlinks). `write_public`
     writes generated files (the SFX). `finalize_commentary` masters the audio. The sidecar
     holds the summary `edl` (what campaigns, posting and the review page read) and
     `sidecar_extra` (the full props under `commentary`).
@@ -1164,7 +1179,7 @@ def stage_commentary(
     sidecar = out_dir / f"{basename}.json"
     duration_s = float(props["duration_s"])
 
-    with _sigterm_as_exit():
+    with sigterm_as_exit():
         started = time.monotonic()
         _prepare_work_dir(work_dir)
         env = child_env(work_dir / "tmp")
@@ -1174,7 +1189,16 @@ def stage_commentary(
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 _run(
                     runner,
-                    precut_argv(ffmpeg, src, dst, in_s, length_s + PRECUT_PAD_S),
+                    precut_argv(
+                        ffmpeg,
+                        src,
+                        dst,
+                        in_s,
+                        length_s + PRECUT_PAD_S,
+                        max_width=ZOOM_SEGMENT_MAX_WIDTH
+                        if rel in wide_precuts
+                        else SEGMENT_MAX_WIDTH,
+                    ),  # fmt: skip
                     step="pre-cut",
                     timeout_s=cap(ffmpeg_timeout_s),
                     env=env,

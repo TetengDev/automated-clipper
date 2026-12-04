@@ -876,7 +876,7 @@ def test_sigterm_restores_default_when_previous_unknown(monkeypatch: pytest.Monk
         return None  # handler was installed outside Python
 
     monkeypatch.setattr(render.signal, "signal", fake_signal)
-    with render._sigterm_as_exit():
+    with render.sigterm_as_exit():
         pass
     assert calls == [render._raise_system_exit, signal.SIG_DFL]
 

@@ -71,8 +71,15 @@ accounts:
   # made from its channel in config/commentary.yaml. A commentary account has no creators,
   # campaign or licence, and never gets a creator's clip. channel_id is the channel its
   # refresh token must belong to. YouTube needs only CLIPPER_REFRESH_TOKEN_RANDOM_GAMING_YT.
-  # The plan defaults to 1 post a day in the US YouTube windows; warmup_start is set at
-  # go-live (CLP-150).
+  # The plan defaults to 3 posts a day at least 2 h apart in the windows 12:00-13:00,
+  # 15:00-16:00 and 19:00-20:00, and the timezone to America/New_York (CLP-149); values
+  # set here win.
+  #
+  # HELD UNTIL GO-LIVE (CLP-150). The account stays enabled, because `enabled: false`
+  # would also stop the channel's daily job (discovery to pending_review). Instead the
+  # warm-up starts in 2099: before warmup_start an account has no posting day, so an
+  # approved Short is not scheduled and nothing is uploaded. CLP-150 sets warmup_start to
+  # the go-live date, which also starts the 14-day warm-up ramp.
   - id: random_gaming_yt
     platform: youtube
     content: commentary
@@ -80,6 +87,7 @@ accounts:
     handle: "@RandomGaming-f3w"
     market: US
     timezone: America/New_York
+    warmup_start: 2099-01-01
 
 # Example: a PH account for a creator that needs a licence. Uncomment only once the
 # licence is signed, and put its reference in `licence:`. The plan fields are left out,

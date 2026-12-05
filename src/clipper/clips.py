@@ -122,6 +122,8 @@ class ClipCard:
     has_thumb: bool
     created_at: str
     sensitive: bool = False
+    platform: str = ""
+    """The job's platform; `commentary` for a commentary Short (CLP-149)."""
 
 
 @dataclass(frozen=True)
@@ -274,7 +276,8 @@ def source_url_at(platform: str, item_id: str, start_s: float) -> str:
 
 
 _CARD_SELECT = """
-SELECT c.id, c.status, c.current_version, c.created_at, j.creator, j.title AS source_title,
+SELECT c.id, c.status, c.current_version, c.created_at, j.creator, j.platform,
+       j.title AS source_title,
        v.title, v.score, v.start_s, v.end_s, v.duration_s, v.thumb_path, v.sensitive
 FROM clips c
 JOIN jobs j ON j.id = c.job_id
@@ -327,6 +330,7 @@ def list_queue(
             has_thumb=bool(r["thumb_path"]),
             created_at=r["created_at"],
             sensitive=bool(r["sensitive"]),
+            platform=r["platform"],
         )
         for r in rows
     ]

@@ -292,16 +292,52 @@ def test_accounts_post_clips_by_default() -> None:
     assert account.channel_id is None
 
 
-def test_commentary_account_posts_once_a_day_in_the_us_youtube_windows() -> None:
-    account = Account.model_validate(_commentary())
+def test_commentary_account_posts_three_times_a_day_two_hours_apart_in_new_york() -> None:
+    """CLP-149: lunch, after school and evening, New York time (spec, "Settled during the
+    2026-11-24 review", item 7)."""
+    account = Account.model_validate(_commentary(timezone=None))
 
     assert account.content == "commentary"
     assert account.channel_id == "UCcMYw3Ae2crqXE2yzFBSUig"
     assert account.creators == []
     assert account.campaign is None
-    assert account.posts_per_day == 1
-    assert account.min_gap_minutes == 240
-    assert account.windows == ["10:00-11:00", "13:00-14:00"]
+    assert account.posts_per_day == 3
+    assert account.min_gap_minutes == 120
+    assert account.windows == ["12:00-13:00", "15:00-16:00", "19:00-20:00"]
+    assert account.timezone == "America/New_York"
+
+
+def test_commentary_account_plan_does_not_depend_on_the_market() -> None:
+    account = Account.model_validate(_commentary(market="PH"))
+
+    assert (account.posts_per_day, account.min_gap_minutes) == (3, 120)
+    assert account.windows == ["12:00-13:00", "15:00-16:00", "19:00-20:00"]
+
+
+def test_commentary_account_values_in_accounts_yaml_win_over_the_defaults() -> None:
+    account = Account.model_validate(
+        _commentary(
+            posts_per_day=2,
+            min_gap_minutes=180,
+            windows=["09:00-10:00", "18:00-21:00"],
+            timezone="Asia/Manila",
+        )
+    )
+
+    assert (account.posts_per_day, account.min_gap_minutes) == (2, 180)
+    assert account.windows == ["09:00-10:00", "18:00-21:00"]
+    assert account.timezone == "Asia/Manila"
+
+
+def test_commentary_account_keeps_the_warm_up_ramp() -> None:
+    account = Account.model_validate(_commentary(warmup_start="2027-01-01"))
+
+    assert (account.warmup_start, account.warmup_days) == (date(2027, 1, 1), 14)
+
+
+def test_a_clips_account_still_needs_its_timezone() -> None:
+    with pytest.raises(ValidationError, match="timezone"):
+        Account.model_validate(_account(timezone=None))
 
 
 def test_a_handle_may_hold_a_hyphen() -> None:
@@ -368,7 +404,7 @@ def test_check_config_shows_a_commentary_account(tmp_path: Path) -> None:
     for part in (
         "youtube",
         "@randomgaming",
-        "1/day",
+        "3/day",
         "content commentary",
         "channel UCcMYw3Ae2crqXE2yzFBSUig",
     ):
@@ -542,7 +578,8 @@ def test_shipped_accounts_yaml_validates_against_shipped_creators() -> None:
         "UCcMYw3Ae2crqXE2yzFBSUig",
         "@RandomGaming-f3w",
     )
-    assert (rg.market, rg.timezone, rg.posts_per_day) == ("US", "America/New_York", 1)
+    assert (rg.market, rg.timezone, rg.posts_per_day) == ("US", "America/New_York", 3)
+    assert (rg.min_gap_minutes, rg.windows) == (120, ["12:00-13:00", "15:00-16:00", "19:00-20:00"])
     assert rg.creators == [] and rg.campaign is None and rg.enabled
 
 

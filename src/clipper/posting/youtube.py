@@ -23,6 +23,14 @@
 * `lookup(idempotency_key)` finds an earlier upload by the `clipper-<key>` tag every
   upload carries, among each account's latest uploads, so the posting stage never posts a
   video twice after a timeout or a crash.
+* CLP-149. Before an upload to an account with a `channel_id`, the refresh token's
+  channel (`channels.list mine=true`, asked once per access token and shared with
+  `lookup`) must be that channel; a mismatch pauses the account like a rejected token.
+  A commentary account's upload carries the Studio details (Gaming, English, standard
+  licence, embeddable, public stats), and metadata over YouTube's limits is refused
+  (`PublishRejected`) rather than cut, as it still is for clips accounts. After the post
+  is recorded, `set_thumbnail` sends a commentary Short's custom thumbnail with
+  `thumbnails.set`; a failure is reported with a Studio link, never raised.
 
 Tokens are held as `SecretStr` or not at all (only a hash identifies the credentials),
 travel only in the Authorization header or the token request body, go only to Google's
@@ -35,10 +43,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
+import stat
 import time
 import unicodedata
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from datetime import time as dtime
@@ -58,10 +68,15 @@ from clipper.posting.models import (
     PublishDeferred,
     PublishRejected,
     PublishResult,
+    ThumbnailResult,
 )
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105 - an endpoint, not a secret
 UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
+THUMBNAIL_URL = "https://www.googleapis.com/upload/youtube/v3/thumbnails/set"
+THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024
+"""YouTube refuses a custom thumbnail of 2 MB or more."""
+_JPEG_MAGIC = b"\xff\xd8\xff"
 API_URL = "https://www.googleapis.com/youtube/v3"
 _UPLOAD_HOST = "www.googleapis.com"
 ANALYTICS_SCOPE = "https://www.googleapis.com/auth/yt-analytics.readonly"
@@ -72,8 +87,11 @@ SCOPES = (
 )
 
 CATEGORY_ENTERTAINMENT = "24"
+CATEGORY_GAMING = "20"
+COMMENTARY_LANGUAGE = "en"
 TITLE_MAX_CHARS = 100
 DESCRIPTION_MAX_BYTES = 5000
+TAGS_MAX_CHARS = 500
 MAX_HASHTAGS = 5
 TAG_PREFIX = "clipper-"
 
@@ -113,6 +131,11 @@ _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{6,64}")
 _IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _HASHTAG = re.compile(r"#[^\W_]\w{0,99}")
 _RANGE = re.compile(r"bytes=0-(\d+)")
+_ANGLES = re.compile(r"[<>]")
+_CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
+"""A channel id as accounts.yaml requires it (`YOUTUBE_CHANNEL_ID_PATTERN`)."""
+_PLAIN_REASON = re.compile(r"[A-Za-z0-9_.]{1,64}")
+MAX_REASONS = 3
 
 logger = logging.getLogger(__name__)
 
@@ -176,10 +199,14 @@ def idempotency_tag(idempotency_key: str) -> str:
 def _visible(text: str, *, keep_newlines: bool) -> str:
     """Drop `<` and `>` (YouTube refuses them in titles and descriptions) and control or
     invisible format characters."""
+    return _unseen_dropped(_ANGLES.sub("", text), keep_newlines=keep_newlines)
+
+
+def _unseen_dropped(text: str, *, keep_newlines: bool) -> str:
+    """Drop control and invisible format characters; a tab or line break becomes a space
+    (a line break is kept with `keep_newlines`)."""
     out = []
     for ch in text:
-        if ch in "<>":
-            continue
         if ch == "\n" and keep_newlines:
             out.append(ch)
         elif unicodedata.category(ch).startswith("C"):
@@ -234,16 +261,90 @@ def _description(caption: str, hashtags: Sequence[str]) -> str:
     return f"{_fit_bytes(caption, max(room, 0))}\n\n{tags}"
 
 
+def _tags_length(tags: Sequence[str]) -> int:
+    """How YouTube counts the 500-character tag limit: the commas between tags count, and
+    a tag with a space is counted with the quotes it is sent in."""
+    return sum(len(t) + (2 if " " in t else 0) for t in tags) + max(len(tags) - 1, 0)
+
+
+def youtube_limit_problems(title: str, description: str, tags: Sequence[str]) -> list[str]:
+    """What YouTube would refuse in a video's metadata (CLP-149): a title over 100
+    characters, a description over 5000 bytes, `<` or `>` in either, tags over 500
+    characters in all. Empty when it fits."""
+    problems = []
+    if len(title) > TITLE_MAX_CHARS:
+        problems.append(f"title is {len(title)} characters, at most {TITLE_MAX_CHARS}")
+    if _ANGLES.search(title):
+        problems.append("title contains < or >")
+    size = len(description.encode("utf-8"))
+    if size > DESCRIPTION_MAX_BYTES:
+        problems.append(f"description is {size} bytes, at most {DESCRIPTION_MAX_BYTES}")
+    if _ANGLES.search(description):
+        problems.append("description contains < or >")
+    if (length := _tags_length(tags)) > TAGS_MAX_CHARS:
+        problems.append(f"tags are {length} characters, at most {TAGS_MAX_CHARS}")
+    return problems
+
+
+def _strict_hashtags(hashtags: Sequence[str]) -> list[str]:
+    """A commentary Short's hashtags, each once (case-insensitive). One that is not a
+    plain hashtag, or more than `MAX_HASHTAGS`, is refused (`PublishRejected`) rather than
+    dropped: the approved description goes up whole or not at all (CLP-149)."""
+    tags: list[str] = []
+    for raw in hashtags:
+        tag = raw.strip()
+        tag = tag if tag.startswith("#") else f"#{tag}"
+        if not _HASHTAG.fullmatch(tag):
+            raise PublishRejected(f"youtube: malformed hashtag {raw!r}")
+        if tag.casefold() not in {t.casefold() for t in tags}:
+            tags.append(tag)
+    if len(tags) > MAX_HASHTAGS:
+        raise PublishRejected(f"youtube: {len(tags)} hashtags, at most {MAX_HASHTAGS}")
+    return tags
+
+
+def _strict_snippet(metadata: PostMetadata, tags: list[str]) -> dict[str, Any]:
+    """A commentary Short's snippet (CLP-149). Metadata YouTube would refuse is refused
+    here rather than cut or stripped, so what the owner approved goes up whole or not at
+    all. Only control and invisible characters are dropped, as for every upload."""
+    title = " ".join(_unseen_dropped(metadata.title, keep_newlines=False).split())
+    if not title:
+        raise PublishRejected("youtube: the title is empty")
+    caption = _unseen_dropped(metadata.caption, keep_newlines=True).strip()
+    # Hashtags as written in the caption, so "#GTA6," counts as #gta6 but #gta6clips not.
+    present = {t.casefold() for t in _HASHTAG.findall(caption)}
+    extra = " ".join(t for t in _strict_hashtags(metadata.hashtags) if t.casefold() not in present)
+    description = "\n\n".join(part for part in (caption, extra) if part)
+    problems = youtube_limit_problems(title, description, tags)
+    if problems:
+        raise PublishRejected(f"youtube: {'; '.join(problems)}")
+    return {
+        "title": title,
+        "description": description,
+        "tags": tags,
+        "categoryId": CATEGORY_GAMING,
+        "defaultLanguage": COMMENTARY_LANGUAGE,
+        "defaultAudioLanguage": COMMENTARY_LANGUAGE,
+    }
+
+
 def _rfc3339(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def video_resource(post: Post, metadata: PostMetadata, *, now: datetime) -> dict[str, Any]:
+def video_resource(
+    post: Post, metadata: PostMetadata, *, now: datetime, commentary: bool = False
+) -> dict[str, Any]:
     """The `videos.insert` body: private and published by YouTube at the post's slot while
     that is more than `SCHEDULE_MIN_AHEAD` after `now`; public at once when the slot has
     come. A slot ahead by no more than that raises `PublishDeferred` until the slot, so
     nothing goes live early (`publish` builds this before any API call). A post that
-    needs the paid-partnership disclosure is refused: it is not set here."""
+    needs the paid-partnership disclosure is refused: it is not set here.
+
+    A `commentary` account's Short (CLP-149) also carries what the owner would set in
+    Studio (Gaming, English, standard licence, embeddable, public stats), and metadata
+    over YouTube's limits is refused (`PublishRejected`) instead of cut. A clips
+    account's body is as it was before CLP-149."""
     if metadata.flags.get("paid_partnership", False):
         raise PublishRejected("the YouTube publisher cannot set the paid partnership disclosure")
     slot = post.slot
@@ -253,18 +354,23 @@ def video_resource(post: Post, metadata: PostMetadata, *, now: datetime) -> dict
         raise PublishDeferred("youtube: the slot is too close to schedule; waiting for it", slot)
     else:
         timing = {"privacyStatus": "private", "publishAt": _rfc3339(slot)}
+    tags = [idempotency_tag(post.idempotency_key)]
+    status: dict[str, Any] = {
+        **timing,
+        "selfDeclaredMadeForKids": False,
+        "containsSyntheticMedia": bool(metadata.flags.get("contains_synthetic_media", False)),
+    }
+    if commentary:
+        status.update(license="youtube", embeddable=True, publicStatsViewable=True)
+        return {"snippet": _strict_snippet(metadata, tags), "status": status}
     return {
         "snippet": {
             "title": _title(metadata),
             "description": _description(metadata.caption, metadata.hashtags),
-            "tags": [idempotency_tag(post.idempotency_key)],
+            "tags": tags,
             "categoryId": CATEGORY_ENTERTAINMENT,
         },
-        "status": {
-            **timing,
-            "selfDeclaredMadeForKids": False,
-            "containsSyntheticMedia": bool(metadata.flags.get("contains_synthetic_media", False)),
-        },
+        "status": status,
     }
 
 
@@ -273,6 +379,11 @@ def next_quota_reset(now: datetime) -> datetime:
     local = now.astimezone(QUOTA_TIMEZONE)
     midnight = datetime.combine(local.date() + timedelta(days=1), dtime(0), QUOTA_TIMEZONE)
     return midnight.astimezone(UTC) + QUOTA_RESET_SLACK
+
+
+def studio_url(video_id: str) -> str:
+    """The video's edit page in YouTube Studio, where a thumbnail is set by hand."""
+    return f"https://studio.youtube.com/video/{video_id}/edit"
 
 
 def shorts_url(video_id: str) -> str:
@@ -319,6 +430,41 @@ def _error(response: httpx.Response, what: str) -> YouTubeError:
         status=response.status_code,
         reasons=reasons,
     )
+
+
+class _NotRegular(OSError):
+    """The path is not a regular file (a directory, a FIFO, a device)."""
+
+
+def _read_regular(path: Path, limit: int) -> bytes:
+    """At most `limit` bytes of an untrusted file. The stage hands over a path already
+    resolved inside the media root, so a symlink here means it was swapped since: it is
+    not followed (O_NOFOLLOW). O_NONBLOCK keeps a FIFO from hanging the open, and fstat on
+    the open file (not the path) checks it is a regular file, so nothing can swap it
+    between the check and the read."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _NotRegular(str(path))
+        chunks: list[bytes] = []
+        size = 0
+        while size < limit and (chunk := os.read(fd, limit - size)):
+            chunks.append(chunk)
+            size += len(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _short_reason(exc: Exception) -> str:
+    """A failure in a few words for the post's record: the HTTP status and the API's
+    reasons, never Google's message or a token."""
+    if isinstance(exc, YouTubeError) and exc.status is not None:
+        # Google's text goes into the database and alerts: plain reason codes only.
+        plain = sorted(r for r in exc.reasons if _PLAIN_REASON.fullmatch(r))[:MAX_REASONS]
+        return f"HTTP {exc.status} {','.join(plain) or '-'}"
+    return type(exc).__name__
 
 
 def _session_uri(response: httpx.Response) -> str:
@@ -378,10 +524,16 @@ class YouTubePublisher:
         sleep: Callable[[float], None] = time.sleep,
         chunk_size: int = CHUNK_SIZE,
         lead_time: timedelta = LEAD_TIME,
+        commentary_ids: Sequence[str] = (),
+        channel_ids: Mapping[str, str] | None = None,
     ) -> None:
         if chunk_size <= 0 or chunk_size % UPLOAD_UNIT:
             raise ValueError("chunk_size must be a positive multiple of 256 KiB")
         self.account_ids = tuple(account_ids)
+        self.commentary_ids = frozenset(commentary_ids)
+        """Commentary accounts (CLP-149): Studio details, strict limits, the thumbnail."""
+        self.channel_ids = dict(channel_ids or {})
+        """Each account's `channel_id` from accounts.yaml, checked before an upload."""
         self.lead_time = lead_time
         self.client = client
         self.refresh_token = refresh_token
@@ -390,6 +542,9 @@ class YouTubePublisher:
         self.sleep = sleep
         self.chunk_size = chunk_size
         self._tokens: dict[str, _AccessToken] = {}
+        # `channels.list mine=true` per account, kept as long as the access token it was
+        # asked with (the ownership check and `lookup` share it).
+        self._channels: dict[str, tuple[_AccessToken, dict[str, Any]]] = {}
         self._paused: dict[str, _Pause] = {}
         self._unknown_alerted: set[str] = set()
         # Refresh tokens read during one publish/lookup call, so `.env` is parsed once per
@@ -407,13 +562,15 @@ class YouTubePublisher:
     def publish(self, post: Post, video_path: Path, metadata: PostMetadata) -> PublishResult:
         if post.account_id not in self.account_ids:
             raise self._unknown_account(post.account_id)
-        resource = video_resource(post, metadata, now=self.clock())
+        commentary = post.account_id in self.commentary_ids
+        resource = video_resource(post, metadata, now=self.clock(), commentary=commentary)
         size = video_path.stat().st_size
         if size == 0:
             raise ValueError("the rendered video is empty")
         deadline = self.clock() + UPLOAD_DEADLINE
         self._call_tokens = {}
         try:
+            self._check_channel(post.account_id)
             session = self._start_session(post.account_id, resource, size)
             video = self._upload(post.account_id, session, video_path, size, deadline)
         except _Paused as paused:
@@ -437,11 +594,24 @@ class YouTubePublisher:
         A paused account cannot be checked: if nothing is found elsewhere, this raises
         `PublishDeferred` rather than claim the upload does not exist. Quota errors defer
         too; other errors propagate (the posting stage then hands the post to a human)."""
+        return self._lookup(idempotency_key, self.account_ids)
+
+    def lookup_post(self, post: Post) -> PublishResult | None:
+        """`lookup` on the post's own account only (CLP-149), which is the only one its
+        upload can be on (it is sent with that account's token). The posting stage uses
+        this, so a paused commentary channel (no token, a rejected one, the wrong
+        channel) never defers a clip account's retry or crash recovery. A post of an
+        account that is not registered here finds nothing."""
+        if post.account_id not in self.account_ids:
+            return None
+        return self._lookup(post.idempotency_key, (post.account_id,))
+
+    def _lookup(self, idempotency_key: str, account_ids: Sequence[str]) -> PublishResult | None:
         tag = idempotency_tag(idempotency_key)
         skipped: list[str] = []
         self._call_tokens = {}
         try:
-            for account_id in self.account_ids:
+            for account_id in account_ids:
                 try:
                     video_id = self._find_tagged(account_id, tag)
                 except _Paused as paused:
@@ -465,6 +635,74 @@ class YouTubePublisher:
             alert = "\n".join(alerts) or None
             raise PublishDeferred(reason, self.clock() + PAUSE_RECHECK, alert=alert)
         return None
+
+    @property
+    def thumbnail_accounts(self) -> frozenset[str]:
+        """The accounts whose uploads get a custom thumbnail: the commentary ones."""
+        return self.commentary_ids
+
+    def thumbnail_edit_url(self, external_id: str) -> str | None:
+        """Where a human sets the thumbnail by hand: the video's Studio page."""
+        return studio_url(external_id) if _VIDEO_ID.fullmatch(external_id) else None
+
+    def set_thumbnail(
+        self, post: Post, external_id: str, image: Path | None, problem: str | None = None
+    ) -> ThumbnailResult | None:
+        """Send a commentary Short's custom thumbnail with `thumbnails.set` (CLP-149; the
+        `youtube.upload` scope is enough, and it costs 50 quota units). None for a clips
+        account, which keeps YouTube's own frame. Never raises: a failure is returned with
+        one alert that links the video's Studio page, so a human can set it by hand."""
+        if post.account_id not in self.commentary_ids:
+            return None
+        if not _VIDEO_ID.fullmatch(external_id):
+            return self._thumbnail_failed(post, None, "unexpected video id")
+        if problem is not None:  # a thumbnail was made but cannot be sent
+            return self._thumbnail_failed(post, external_id, problem)
+        if image is None:
+            return ThumbnailResult("none")
+        try:
+            data = _read_regular(image, THUMBNAIL_MAX_BYTES)
+        except _NotRegular:
+            return self._thumbnail_failed(post, external_id, "the thumbnail is not a regular file")
+        except OSError as exc:
+            return self._thumbnail_failed(post, external_id, type(exc).__name__)
+        if len(data) >= THUMBNAIL_MAX_BYTES:
+            return self._thumbnail_failed(post, external_id, "the thumbnail is 2 MB or larger")
+        if not data.startswith(_JPEG_MAGIC):
+            return self._thumbnail_failed(post, external_id, "the thumbnail is not a JPEG")
+        self._call_tokens = {}
+        try:
+            response = self._authorized(
+                post.account_id,
+                "POST",
+                THUMBNAIL_URL,
+                params={"videoId": external_id},
+                content=data,
+                headers={"Content-Type": "image/jpeg"},
+            )
+        except _Paused as paused:
+            return self._thumbnail_failed(post, external_id, f"account paused: {paused.why}")
+        except (YouTubeError, httpx.TransportError) as exc:
+            return self._thumbnail_failed(post, external_id, _short_reason(exc))
+        finally:
+            self._call_tokens = None
+        if response.status_code != 200:
+            reason = _short_reason(_error(response, "thumbnails.set"))
+            return self._thumbnail_failed(post, external_id, reason)
+        logger.info("youtube %s: thumbnail set on %s", post.account_id, external_id)
+        return ThumbnailResult("set")
+
+    def _thumbnail_failed(self, post: Post, video_id: str | None, reason: str) -> ThumbnailResult:
+        where = (
+            f"set it by hand in YouTube Studio: {studio_url(video_id)}"
+            if video_id
+            else "set it by hand in YouTube Studio"
+        )
+        alert = (
+            f"YouTube post {post.id} ({post.account_id}) of clip {post.clip_id} is uploaded"
+            f" but its custom thumbnail was not set ({reason}); {where}"
+        )
+        return ThumbnailResult("failed", reason, alert)
 
     def _unknown_account(self, account_id: str) -> PublishDeferred:
         alert = None
@@ -504,6 +742,7 @@ class YouTubePublisher:
             self._paused[account_id] = _Pause(fingerprint, why)
             logger.error("youtube %s: account paused: %s", account_id, why)
         self._tokens.pop(account_id, None)
+        self._channels.pop(account_id, None)
         return _Paused(account_id, self._paused[account_id].why)
 
     def _paused_deferral(self, paused: _Paused) -> PublishDeferred:
@@ -684,8 +923,46 @@ class YouTubePublisher:
             raise YouTubeError(f"YouTube {path}.list returned an unexpected body") from None
         return body if isinstance(body, dict) else {}
 
+    def _my_channels(self, account_id: str) -> dict[str, Any]:
+        """`channels.list mine=true` (1 quota unit) for the account's current access
+        token, asked once per access token."""
+        self._access_token(account_id)  # the current token: minted, or _Paused raised
+        cached = self._channels.get(account_id)
+        if cached is not None and cached[0] is self._tokens.get(account_id):
+            return cached[1]
+        body = self._get(account_id, "channels", {"part": "contentDetails", "mine": "true"})
+        token = self._tokens.get(account_id)  # a 401 may have refreshed it meanwhile
+        if token is not None:
+            self._channels[account_id] = (token, body)
+        return body
+
+    def _check_channel(self, account_id: str) -> None:
+        """Before an upload to an account with `channel_id` (CLP-149): the refresh token
+        must belong to that channel. With several channels under one Google account it is
+        easy to authorise the wrong one; a mismatch pauses the account like a rejected
+        token (posts deferred, one alert) and nothing is uploaded. A failed check fails
+        closed: its error stops the upload."""
+        expected = self.channel_ids.get(account_id)
+        if expected is None:
+            return
+        items = self._my_channels(account_id).get("items") or ()
+        ids = [i.get("id") for i in items if isinstance(i, dict)]
+        if expected in ids:
+            return
+        # Google's ids go into an alert: only plain ones are quoted.
+        shown = [i for i in ids if isinstance(i, str) and _CHANNEL_ID.fullmatch(i)]
+        owner = f"channel {', '.join(shown)}" if shown else "no YouTube channel"
+        if ids and not shown:
+            owner = "another channel"
+        why = (
+            f"its refresh token belongs to {owner}, not to {expected} (channel_id in"
+            " accounts.yaml); authorise the right channel or fix channel_id"
+        )
+        fingerprint, _ = self._fingerprint(account_id)
+        raise self._pause(account_id, fingerprint, why)
+
     def _find_tagged(self, account_id: str, tag: str) -> str | None:
-        channels = self._get(account_id, "channels", {"part": "contentDetails", "mine": "true"})
+        channels = self._my_channels(account_id)
         uploads = [
             item.get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads")
             for item in channels.get("items") or ()

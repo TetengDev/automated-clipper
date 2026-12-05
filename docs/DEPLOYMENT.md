@@ -365,10 +365,27 @@ An account posts either creators' clips (`content: clips`, the default) or comme
 Shorts (`content: commentary`, [CLP-142](https://linear.app/tengdev/issue/CLP-142)). A
 commentary account is a YouTube account with `channel_id` set to its channel's `UC...` id,
 and no `creators`, `campaign` or `licence`: `clipper check-config` refuses those on it, and
-an unknown key on any account. Its plan defaults to one post a day in the US YouTube
-windows. Any YouTube account may set `channel_id`; two accounts may not share one. A clip is
-never scheduled or published to a commentary account. The first one is `random_gaming_yt`
-(Random Gaming, `@RandomGaming-f3w`); its token is `CLIPPER_REFRESH_TOKEN_RANDOM_GAMING_YT`.
+an unknown key on any account. Its plan defaults to 3 posts a day at least 2 hours apart in
+the windows 12:00-13:00, 15:00-16:00 and 19:00-20:00, with `timezone` defaulting to
+`America/New_York` ([CLP-149](https://linear.app/tengdev/issue/CLP-149)); any of
+`posts_per_day`, `min_gap_minutes`, `windows` or `timezone` set on the account wins, so an
+account that sets only `windows` must still hold 3 posts 2 hours apart in them (or set
+`posts_per_day` too). Any YouTube account may set `channel_id`; two accounts may not share
+one. A creator's clip is never scheduled or published to a commentary account, and an
+approved commentary Short goes only to the commentary account that made it, as a YouTube
+upload in Gaming with its custom thumbnail. Before each upload to an account with
+`channel_id`, the worker checks that the refresh token belongs to that channel; if not, the
+account is paused with one alert (posts deferred, nothing uploaded) until a refresh token
+for the right channel is configured. If the thumbnail cannot be set, the Short stays posted
+and one alert links its YouTube Studio page to set it by hand. The first one is
+`random_gaming_yt` (Random Gaming, `@RandomGaming-f3w`); its token is
+`CLIPPER_REFRESH_TOKEN_RANDOM_GAMING_YT`. It ships held until go-live
+([CLP-150](https://linear.app/tengdev/issue/CLP-150)): it stays `enabled` (`enabled: false`
+would also stop its daily job) with `warmup_start: 2099-01-01`, so its Shorts are made and
+reach the review queue every day, but an approved one is not scheduled and nothing is
+uploaded. At go-live, set `warmup_start` to the go-live date (it starts the 14-day warm-up)
+and restart the worker and monitor. A Short approved during the hold is not scheduled
+afterwards on its own; CLP-150 reschedules any it wants posted.
 
 Each commentary account gets its channel in `config/commentary.yaml` (`CLIPPER_COMMENTARY`
 reads it from somewhere else): `defaults`, then per channel the `account`, the discovery

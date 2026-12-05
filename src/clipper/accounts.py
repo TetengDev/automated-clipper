@@ -53,8 +53,8 @@ Platform = Literal["tiktok", "instagram", "youtube", "facebook"]
 Content = Literal["clips", "commentary"]
 """What an account posts: creators' clips (CLP-91) or its own commentary Shorts (CLP-142)."""
 YOUTUBE_CHANNEL_ID_PATTERN = r"^UC[A-Za-z0-9_-]{22}$"
-COMMENTARY_POSTS_PER_DAY = 1
-"""A commentary account's default posts a day: one Short a day (CLP-142)."""
+COMMENTARY_TIMEZONE = "America/New_York"
+"""A commentary account's default timezone: its posting windows are New York time (CLP-149)."""
 _COMMENTARY_FORBIDS = ("creators", "campaign", "licence")
 """Keys a commentary account must not set: it posts its own Shorts, no creator's clips."""
 
@@ -128,6 +128,14 @@ _DEFAULT_PLANS: dict[str, dict[str, Plan]] = {
     "PH": {platform: _PH_PLAN for platform in PLATFORM_DAILY_CAPS},
 }
 _PLAN_FIELDS = ("posts_per_day", "min_gap_minutes", "windows")
+COMMENTARY_PLAN = Plan(
+    posts_per_day=3,
+    min_gap_minutes=120,
+    windows=("12:00-13:00", "15:00-16:00", "19:00-20:00"),
+)
+"""A commentary account's default plan (CLP-149): lunch, after school and evening in
+`COMMENTARY_TIMEZONE`, whatever the market. The owner moves the windows once insights
+shows which publish hours do best (spec, "Settled during the 2026-11-24 review")."""
 
 
 def default_plan(platform: Platform, market: str) -> Plan:
@@ -174,6 +182,18 @@ def _posts_that_fit(windows: list[str], posts_per_day: int, min_gap_minutes: int
     return count
 
 
+def _with_commentary_defaults(data: dict[str, Any]) -> dict[str, Any]:
+    """Fill what a commentary account leaves out from `COMMENTARY_PLAN` and
+    `COMMENTARY_TIMEZONE`; values set in accounts.yaml win."""
+    defaults: dict[str, Any] = {
+        "posts_per_day": COMMENTARY_PLAN.posts_per_day,
+        "min_gap_minutes": COMMENTARY_PLAN.min_gap_minutes,
+        "windows": list(COMMENTARY_PLAN.windows),
+        "timezone": COMMENTARY_TIMEZONE,
+    }
+    return {**data, **{k: v for k, v in defaults.items() if data.get(k) is None}}
+
+
 class Account(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -207,8 +227,8 @@ class Account(BaseModel):
     def _fill_default_plan(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
-        if data.get("content") == "commentary" and data.get("posts_per_day") is None:
-            data = {**data, "posts_per_day": COMMENTARY_POSTS_PER_DAY}
+        if data.get("content") == "commentary":
+            data = _with_commentary_defaults(data)
         missing = [name for name in _PLAN_FIELDS if data.get(name) is None]
         if not missing:
             return data

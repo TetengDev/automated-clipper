@@ -46,6 +46,7 @@ from clipper.posting import repo as post_repo
 from clipper.posting.models import Post, PostStatus
 from clipper.posting.scheduler import schedule_for_clip
 from clipper.review.app import flash, get_db, render, require_user
+from clipper.urls import COMMENTARY
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -162,7 +163,7 @@ def queue(
 ) -> Response:
     flt = _parse_filter(status, creator, min_score, sort)
     cards = [
-        replace(c, sensitive=_sensitive(request, c.creator, c.sensitive))
+        replace(c, sensitive=_sensitive_for(request, c.creator, c.sensitive, c.platform))
         for c in clips.list_queue(conn, flt, page=page)
     ]
     total = clips.count_queue(conn, flt)
@@ -204,6 +205,19 @@ def _sensitive(request: Request, creator: str, flagged: bool) -> bool:
     except KeyError:
         found = None
     return always_sensitive(found)
+
+
+def _sensitive_for(request: Request, creator: str, flagged: bool, platform: str) -> bool:
+    """`_sensitive` for a clip of a job on `platform`. A commentary Short's creator is its
+    account id, not a creator with a rule, so only its stored flag counts (CLP-149):
+    approve stays one tap, and its queue card is not marked."""
+    if platform == COMMENTARY:
+        return flagged
+    return _sensitive(request, creator, flagged)
+
+
+def _clip_sensitive(request: Request, clip: clips.ClipDetail) -> bool:
+    return _sensitive_for(request, clip.creator, clip.current.sensitive, clip.platform)
 
 
 def _reviewer_checks(request: Request, creator: str) -> dict[str, list[str]]:
@@ -249,7 +263,7 @@ def clip_detail(request: Request, clip_id: ClipId, _user: User, conn: Conn, view
         "clip.html",
         {
             "clip": clip,
-            "sensitive": _sensitive(request, clip.creator, clip.current.sensitive),
+            "sensitive": _clip_sensitive(request, clip),
             "reviewer_checks": _reviewer_checks(request, clip.creator),
             "check_labels": REVIEWER_CHECK_LABELS,
             "reviews": reviews,
@@ -316,7 +330,7 @@ def approve_clip(
         current = f"{clip.status} (version {clip.current_version})"
         return _action_error(request, f"Cannot approve: clip is {current}.", 409)
     reviewable = clip.status in REVIEWABLE
-    check = reviewable and _sensitive(request, clip.creator, clip.current.sensitive)
+    check = reviewable and _clip_sensitive(request, clip)
     if check and confirm_sensitive != "1":
         return _action_error(request, SENSITIVE_UNCONFIRMED, 422)
     checks = _reviewer_checks(request, clip.creator) if reviewable else {}
@@ -361,7 +375,7 @@ def _schedule_posts(request: Request, conn: sqlite3.Connection, clip: clips.Clip
     accounts = request.app.state.accounts
     if not accounts:
         return
-    sensitive = _sensitive(request, clip.creator, clip.current.sensitive)
+    sensitive = _clip_sensitive(request, clip)
     if sensitive:  # never auto-posted, even after the faces check (CLP-92)
         flash(request, f"Clip {clip.id} is sensitive: not scheduled for posting.")
         return

@@ -47,6 +47,15 @@ the platform scheduled the upload natively, else the upload.
 If recording a successful upload fails (DB error), the post stays `uploading` and step 1
 resolves it later through `lookup`; it is never re-published blindly.
 
+CLP-149: once a post is recorded as posted (uploaded now, or found by `lookup`), a
+publisher with `set_thumbnail` gets the approved version's thumbnail (`thumb_path`,
+resolved inside the media root) and the outcome is stored on the post (`thumbnail`:
+`set`, `failed` or `none`). It never changes the post's status; a failure alerts once.
+A post a crash left without an outcome is tried once more by a later pass (between
+`THUMBNAIL_RETRY_AFTER` and `THUMBNAIL_RETRY_WITHIN` after posting). A publisher with
+`lookup_post(post)` is asked that instead of `lookup(idempotency_key)`: it searches only
+the post's own account, so another account's pause never defers the post.
+
 CLP-105:
 
 * Heartbeat. While `publish` runs, a background thread re-stamps the post's `claimed_at`
@@ -102,6 +111,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from clipper import clips
 from clipper.campaigns import read_render_sidecar
 from clipper.clips import resolve_media_path
 from clipper.jobs.models import Clock, utcnow
@@ -118,6 +128,7 @@ from clipper.posting.models import (
     PublishRejected,
     PublishResult,
     StoredRef,
+    ThumbnailResult,
 )
 from clipper.posting.scheduler import (
     HISTORY,
@@ -153,6 +164,11 @@ ROLLING_RETRY = timedelta(hours=1)
 """A post held by the rolling 24-hour platform cap is tried again this much later."""
 REPICK_SLACK = timedelta(minutes=1)
 """`pick_slot` rounds up to the minute: a re-picked slot this close is uploaded at once."""
+THUMBNAIL_MISSING = "the thumbnail file is missing or outside the media root"
+THUMBNAIL_RETRY_AFTER = timedelta(minutes=10)
+"""A post with no thumbnail outcome this long after posting was left so by a crash."""
+THUMBNAIL_RETRY_WITHIN = timedelta(hours=24)
+"""How far back a missing thumbnail outcome is retried (see `_retry_thumbnails`)."""
 REPICK_GRACE = timedelta(minutes=30)
 """A deferral that ends at most this long after the post's slot keeps the slot: the post
 goes out at once (the claim-time caps still apply), so a short deferral (Instagram's
@@ -255,7 +271,7 @@ class PostingStage:
             seen.add(due[0].id)
             self._publish(due[0])
             handled += 1
-        return handled
+        return handled + self._retry_thumbnails()
 
     # --- steps -------------------------------------------------------------------------
 
@@ -386,12 +402,12 @@ class PostingStage:
         check right now) or handed to a human. A lookup that fails hands the post to a
         human, unless not `strict` (a human already requeued it): then it is logged and the
         upload goes ahead."""
-        lookup = getattr(publisher, "lookup", None)
-        if not callable(lookup):
+        lookup = _lookup_for(publisher, post)
+        if lookup is None:
             return False
         try:
             with self._heartbeat(post):
-                found = lookup(post.idempotency_key)
+                found = lookup()
         except PublishDeferred as exc:
             self._deferred(post, exc)
             return True
@@ -433,14 +449,14 @@ class PostingStage:
         return handled
 
     def _resolve_stale(self, post: Post) -> None:
-        lookup = getattr(self.publishers[post.platform], "lookup", None)
-        if not callable(lookup):
+        lookup = _lookup_for(self.publishers[post.platform], post)
+        if lookup is None:
             logger.error("%s: crashed mid-upload and cannot be checked", _label(post))
             self._give_up(post, UNRESOLVED)
             return
         try:
             with self._heartbeat(post):  # a slow lookup must not let the claim go stale
-                found = lookup(post.idempotency_key)
+                found = lookup()
         except Exception as exc:
             # Never deferred: a deferred post with no attempts would be re-published
             # without a lookup. A human checks it; the publisher's alert still goes out.
@@ -476,6 +492,86 @@ class PostingStage:
             self._send(message, post)
             return
         logger.info("%s: posted (%s)", _label(post), result.external_id)
+        self._thumbnail(post, result)
+
+    def _thumbnail(self, post: Post, result: PublishResult) -> None:
+        """Hand the approved version's thumbnail to a publisher that sets custom
+        thumbnails (CLP-149) and store the outcome. The post is already recorded as
+        posted: whatever happens here never fails, retries or defers it. An upload found
+        by `lookup` after a crash gets it too (setting it again only replaces it)."""
+        self._set_thumbnail(post, result.external_id, result.url)
+
+    def _set_thumbnail(self, post: Post, external_id: str, url: str | None) -> None:
+        publisher = self.publishers[post.platform]
+        setter = getattr(publisher, "set_thumbnail", None)
+        if not callable(setter):
+            return
+        try:
+            image, problem = self._thumbnail_file(post)
+            # No heartbeat: the post is no longer `uploading`, so nothing can go stale.
+            outcome = setter(post, external_id, image, problem)
+        except Exception as exc:
+            # Only the error's type is stored and sent: its text is the publisher's.
+            reason = type(exc).__name__
+            edit = getattr(publisher, "thumbnail_edit_url", None)
+            where = f": {edit(external_id)}" if callable(edit) else ""
+            alert = (
+                f"{_label(post)} of clip {post.clip_id} is posted ({url or '-'}) but its"
+                f" thumbnail step failed ({reason}); set the thumbnail by hand{where}"
+            )
+            outcome = ThumbnailResult("failed", reason, alert)
+        if outcome is None:
+            return
+        reason = redact(outcome.reason) if outcome.reason else None
+        try:
+            repo.record_thumbnail(self.conn, post, outcome.status, reason, self.clock())
+        except Exception:
+            logger.exception("%s: thumbnail outcome not recorded", _label(post))
+        log = logger.warning if outcome.status == "failed" else logger.info
+        log("%s: thumbnail %s%s", _label(post), outcome.status, f": {reason}" if reason else "")
+        if outcome.alert:
+            self._send(redact(outcome.alert), post)
+
+    def _thumbnail_file(self, post: Post) -> tuple[Path | None, str | None]:
+        """The thumbnail of the version the post was approved as (`clip_versions.thumb_path`)
+        as a file inside the media root, or None with the problem: no problem when the
+        version has no thumbnail; THUMBNAIL_MISSING when one is named but is not a file
+        inside the media root (gone, or a link out of it)."""
+        version = clips.get_version(self.conn, post.clip_id, post.clip_version)
+        if version is None or not version.thumb_path:
+            return None, None
+        image = resolve_media_path(self.media_root, version.thumb_path)
+        return (image, None) if image is not None else (None, THUMBNAIL_MISSING)
+
+    def _retry_thumbnails(self) -> int:
+        """Posts that a crash left without a thumbnail outcome (recorded posted, then the
+        worker died before `record_thumbnail`) get the thumbnail step once more, on accounts
+        whose publisher sets custom thumbnails (`thumbnail_accounts`). Only posts posted
+        between THUMBNAIL_RETRY_AFTER and THUMBNAIL_RETRY_WITHIN ago: the lower bound keeps
+        clear of a worker still in its own thumbnail step, and the upper bound stops it
+        reaching back past a Short's first day, when the thumbnail matters most, or to posts
+        from before CLP-149. The outcome is recorded either way, so each post is retried
+        once; the post's status is never touched."""
+        now = self.clock()
+        handled = 0
+        for platform, publisher in self.publishers.items():
+            accounts = getattr(publisher, "thumbnail_accounts", None)
+            if not accounts or not callable(getattr(publisher, "set_thumbnail", None)):
+                continue
+            for post in repo.posts_missing_thumbnail(
+                self.conn,
+                platform,
+                sorted(accounts),
+                since=now - THUMBNAIL_RETRY_WITHIN,
+                until=now - THUMBNAIL_RETRY_AFTER,
+                limit=self.batch,
+            ):
+                if self.stop is not None and self.stop.is_set():
+                    return handled
+                logger.info("%s: thumbnail outcome missing; trying again", _label(post))
+                self._set_thumbnail(post, post.external_id or "", post.url)
+                handled += 1
+        return handled
 
     def _settle_slot(self, post: Post, publisher: Publisher) -> Post | None:
         """After a deferral: keep the slot, or re-pick one that passed (CLP-115, CLP-120).
@@ -758,6 +854,19 @@ class StoredRefs:
 
     def load(self, idempotency_key: str) -> StoredRef | None:
         return repo.platform_ref(self.conn, idempotency_key)
+
+
+def _lookup_for(publisher: Publisher, post: Post) -> Callable[[], PublishResult | None] | None:
+    """How to look the post's upload up: the publisher's `lookup_post(post)`, which
+    searches only the post's own account (CLP-149), else `lookup(idempotency_key)`; None
+    when it has neither."""
+    by_post = getattr(publisher, "lookup_post", None)
+    if callable(by_post):
+        return lambda: by_post(post)
+    lookup = getattr(publisher, "lookup", None)
+    if callable(lookup):
+        return lambda: lookup(post.idempotency_key)
+    return None
 
 
 def _lead_time(publisher: Publisher) -> timedelta | None:

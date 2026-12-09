@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1777,14 +1778,229 @@ def _source(**over: Any) -> sc.Source:
 
 def test_the_title_must_name_the_game_as_a_word():
     story = sc.parse_story(kai_story(title="Kai Cenat is so frustrating to watch"))
-    assert sc.title_problem(story, [_source()]) == "title does not name the game"
+    assert sc.title_problem(story, [_source()], sc.Lexicon()) == "title does not name the game"
     story = sc.parse_story(kai_story(title="Kai Cenat raids a base in Rust"))
-    assert sc.title_problem(story, [_source()]) is None
+    assert sc.title_problem(story, [_source()], sc.Lexicon()) is None
 
 
 def test_the_title_must_name_the_streamer_as_a_word():
     story = sc.parse_story(kai_story(title="Rust base raid by a kaicenatfan"))
-    assert sc.title_problem(story, [_source()]) == "title does not name the streamer"
+    assert sc.title_problem(story, [_source()], sc.Lexicon()) == "title does not name the streamer"
+
+
+# 6b. the streamer as people write the name (CLP-146, live run 2026-12-05)
+
+CASEOH = {"login": "caseoh_", "name": "caseoh_"}
+CASEOH_PINNED = sc.Lexicon(known_as=(("caseoh_", "CaseOh"),))
+NO_PINS = sc.Lexicon()
+
+
+def _title_problem(title: str, lexicon: sc.Lexicon = NO_PINS, **source: Any) -> str | None:
+    return sc.title_problem(sc.parse_story(kai_story(title=title)), [_source(**source)], lexicon)
+
+
+def test_the_title_may_name_the_streamer_in_any_letter_case():
+    assert _title_problem("KAI CENAT raids a base in Rust") is None
+    assert _title_problem("KAICENAT raids a base in Rust") is None
+
+
+@pytest.mark.parametrize("login", ["caseoh_", "caseoh__", "caseoh_99", "caseoh_7_"])
+def test_the_title_may_name_the_streamer_by_the_login_without_its_underscore_tail(login):
+    assert _title_problem("CaseOh raids a base in Rust", login=login, name=login) is None
+
+
+def test_a_login_without_an_underscore_keeps_its_trailing_digits():
+    title = "Shroud raids a base in Rust"
+    assert _title_problem(title, login="shroud99", name="shroud99") == (
+        "title does not name the streamer"
+    )
+
+
+def test_a_trimmed_login_under_three_letters_does_not_name_the_streamer():
+    assert _title_problem("Ab raids a base in Rust", login="ab_", name="ab_") == (
+        "title does not name the streamer"
+    )
+
+
+def test_the_title_may_name_the_streamer_by_the_channels_name_for_them():
+    pinned = sc.Lexicon(known_as=(("kaicenat", "Kai Cenat"),))
+    title = "Kai Cenat raids a base in Rust"
+    assert _title_problem(title, login="kaicenat", name="kaicenat") == (
+        "title does not name the streamer"
+    )
+    assert _title_problem(title, pinned, login="kaicenat", name="kaicenat") is None
+
+
+def test_the_channels_name_for_a_streamer_not_in_the_short_does_not_count():
+    hasan = sc.Lexicon(known_as=(("hasanabi", "Hasan"),))
+    assert _title_problem("Hasan raids a base in Rust", hasan) == (
+        "title does not name the streamer"
+    )
+    assert _title_problem("CaseOh raids a base in Rust", CASEOH_PINNED) == (
+        "title does not name the streamer"
+    )
+
+
+@pytest.mark.parametrize(
+    ("title", "reason"),
+    [
+        ("CaseOh's base raid in Rust", None),
+        ("caseohs raid a base in Rust", "title does not name the streamer"),
+        ("The caseohfan base raid in Rust", "title does not name the streamer"),
+    ],
+)
+def test_other_names_for_the_streamer_still_match_as_whole_words(title, reason):
+    assert _title_problem(title, CASEOH_PINNED, **CASEOH) == reason
+
+
+def test_the_channels_name_for_a_streamer_outside_the_clips_is_still_ungrounded():
+    lexicon = sc.Lexicon(streamers=("Speed", "ishowspeed"), known_as=(("ishowspeed", "Speed"),))
+    story = sc.parse_story(kai_story(description="Kai Cenat drives faster than Speed in Rust."))
+    assert sc.ungrounded_names(story, [_source()], lexicon) == ["Speed"]
+    speed = _source(login="ishowspeed", name="IShowSpeed")
+    assert sc.ungrounded_names(story, [_source(), speed], lexicon) == []
+
+
+NO_STREAMER = "title does not name the streamer"
+
+
+def test_a_login_with_a_long_underscore_run_trims_fast():
+    login = "a" + "_" * 23 + "b"
+    start = time.perf_counter()
+    assert _title_problem("Ab raids a base in Rust", login=login, name=login) == NO_STREAMER
+    assert time.perf_counter() - start < 0.1  # nested quantifiers took ~0.35 s here
+
+
+@pytest.mark.parametrize(
+    ("login", "title", "reason"),
+    [
+        ("a_1", "A raids a base in Rust", NO_STREAMER),  # 1 letter left: too short
+        ("_", "Raid in Rust", NO_STREAMER),  # only underscores: nothing left
+        ("__", "Raid in Rust", NO_STREAMER),
+        ("___", "Raid in Rust", NO_STREAMER),
+        ("abc_", "Abc raids a base in Rust", None),  # exactly 3 letters left
+        ("case_oh", "Case raids a base in Rust", NO_STREAMER),  # a mid-login _ stays
+        ("abc_", "Abc’s base raid in Rust", None),  # curly apostrophe
+    ],
+)
+def test_login_tail_edge_cases(login, title, reason):
+    assert _title_problem(title, login=login, name=login) == reason
+
+
+def test_a_trimmed_login_equal_to_the_clips_game_does_not_name_the_streamer():
+    assert _title_problem("Insane base raid in Rust", login="rust_1", name="rust_1") == (
+        NO_STREAMER
+    )
+
+
+@pytest.mark.parametrize("login", ["chat_", "the_", "real_1", "live__"])
+def test_a_trimmed_login_that_is_a_plain_word_does_not_name_the_streamer(login):
+    word = login.rstrip("_0123456789").capitalize()
+    title = f"{word} raids a base in Rust"
+    assert _title_problem(title, login=login, name=login) == NO_STREAMER
+
+
+@pytest.mark.parametrize(("login", "pinned"), [("abc_", "A"), ("tfblade", "TF")])
+def test_a_pinned_name_under_three_letters_does_not_name_the_streamer(login, pinned):
+    lexicon = sc.Lexicon(known_as=((login, pinned),))
+    title = f"{pinned} raids a base in Rust"
+    assert _title_problem(title, lexicon, login=login, name=login) == NO_STREAMER
+
+
+def test_the_thumbnail_may_use_the_pinned_name_of_the_shorts_own_streamer():
+    lexicon = sc.Lexicon(streamers=("Speed", "ishowspeed"), known_as=(("ishowspeed", "Speed"),))
+    story = sc.parse_story(kai_story(thumb_text="Speed Goes Crazy"))
+    speed = _source(login="ishowspeed", name="IShowSpeed")
+    assert sc.thumb_problem(story, [speed], lexicon) is None
+    assert sc.thumb_problem(story, [_source()], lexicon) == "names not in its clips: Speed"
+
+
+def test_the_title_may_name_only_the_second_clips_streamer():
+    caseoh = _source(clip_id="D", login="caseoh_", name="caseoh_")
+    story = sc.parse_story(kai_story(title="CaseOh raids a base in Rust"))
+    assert sc.title_problem(story, [_source(), caseoh], NO_PINS) is None
+    speed = _source(clip_id="E", login="ishowspeed", name="IShowSpeed")
+    pinned = sc.Lexicon(known_as=(("ishowspeed", "Speed"),))
+    story = sc.parse_story(kai_story(title="Speed raids a base in Rust"))
+    assert sc.title_problem(story, [_source(), speed], pinned) is None
+
+
+def test_a_trimmed_login_does_not_ground_a_longer_streamer_name():
+    """A `kai_` clip passes the title rule with "Kai Cenat" (it names "kai"), but the
+    grounding check still drops the story: Kai Cenat is not in its clips."""
+    lexicon = sc.Lexicon(streamers=("Kai Cenat", "kaicenat"), known_as=(("kaicenat", "Kai Cenat"),))
+    kai = _source(login="kai_", name="kai_")
+    story = sc.parse_story(kai_story(title="Kai Cenat raids a base in Rust"))
+    assert sc.title_problem(story, [kai], lexicon) is None
+    assert "Kai Cenat" in sc.ungrounded_names(story, [kai], lexicon)
+
+
+def test_the_prompt_shows_the_channels_name_for_a_pinned_streamer(conn, media):
+    _pinned_day(conn, media, "caseoh_", "caseoh_")
+    story = _named_story("CaseOh", "CaseOh GTA 6: Locks the Brakes and Cooks Them", "#CaseOh")
+    config = _config(
+        streamers=[Streamer(name="CaseOh", twitch="caseoh_")], overrides={"stories_per_day": 1}
+    )
+    fake = FakeCli(reply(story))
+    run(conn, media, fake, config=config)
+    assert "- streamer: CaseOh (twitch.tv/caseoh_), pinned\n" in fake.calls[0]["stdin"]
+
+
+def test_the_lexicon_maps_each_pinned_twitch_login_to_the_channels_name():
+    channel = _channel(
+        streamers=[
+            Streamer(name="CaseOh", twitch="caseoh_"),
+            Streamer(name="IShowSpeed", youtube={"handle": "@IShowSpeed"}),
+        ]
+    )
+    assert cscript.lexicon([], channel).known_as == (("caseoh_", "CaseOh"),)
+
+
+def _pinned_day(conn, media, login: str, name: str) -> None:
+    _candidate(
+        conn,
+        media,
+        KAI,
+        login=login,
+        name=name,
+        title="no brakes no problem",
+        duration=30.0,
+        score=900.0,
+        pinned=True,
+    )
+
+
+def _named_story(name: str, title: str, tag: str) -> dict[str, Any]:
+    return kai_story(
+        title=title,
+        hook=f"Can {name} really outrun five cop cars?",
+        description=f"{name} pulls off a police escape in GTA 6.",
+        hashtags=[tag, "#GTA6", "#GTA6Clips"],
+    )
+
+
+def test_a_live_title_naming_caseoh_is_kept(conn, media):
+    """The live run on 2026-12-05: the prompt said "streamer: caseoh_" and the model wrote
+    "CaseOh"; the story was dropped as "title does not name the streamer"."""
+    _pinned_day(conn, media, "caseoh_", "caseoh_")
+    story = _named_story("CaseOh", "CaseOh GTA 6: Locks the Brakes and Cooks Them", "#CaseOh")
+    config = _config(
+        streamers=[Streamer(name="CaseOh", twitch="caseoh_")], overrides={"stories_per_day": 1}
+    )
+    run(conn, media, FakeCli(reply(story)), config=config)
+    assert [row["title"] for row in stories(conn)] == [
+        "CaseOh GTA 6: Locks the Brakes and Cooks Them"
+    ]
+
+
+def test_a_title_with_the_channels_name_for_the_clips_streamer_is_kept(conn, media):
+    _pinned_day(conn, media, "ishowspeed", "IShowSpeed")
+    story = _named_story("Speed", "Speed outruns five cop cars in GTA 6", "#Speed")
+    config = _config(
+        streamers=[Streamer(name="Speed", twitch="ishowspeed")], overrides={"stories_per_day": 1}
+    )
+    run(conn, media, FakeCli(reply(story)), config=config)
+    assert [row["title"] for row in stories(conn)] == ["Speed outruns five cop cars in GTA 6"]
 
 
 # 7. compound hashtags

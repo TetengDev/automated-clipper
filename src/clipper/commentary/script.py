@@ -298,6 +298,9 @@ class Lexicon:
 
     streamers: tuple[str, ...] = ()
     games: tuple[str, ...] = ()
+    known_as: tuple[tuple[str, str], ...] = ()
+    """(Twitch login, the channel's name for that streamer): the pinned streamers, so a
+    title may write "CaseOh" for `caseoh_` (`title_problem`)."""
 
     def names(self) -> list[str]:
         out: list[str] = []
@@ -508,6 +511,20 @@ def _compact(text: str) -> str:
     return re.sub(r"[\W_]+", "", text.casefold())
 
 
+_LOGIN_TAIL = re.compile(r"_[_0-9]*$")
+"""Underscores, or underscores and digits, ending a Twitch login (`caseoh_`, `name_99`).
+One flat class, so it runs in linear time."""
+
+PLAIN_WORDS = frozenset(
+    {
+        "and", "best", "big", "chat", "clip", "clips", "for", "game", "games", "his", "how",
+        "just", "live", "new", "not", "official", "play", "player", "plays", "pro", "real",
+        "stream", "the", "this", "top", "what", "you",
+    }
+)  # fmt: skip
+"""Words a trimmed login may not count as (`chat_`, `the_`): any title holds them."""
+
+
 @functools.cache
 def _name_pattern(name: str) -> re.Pattern[str]:
     parts = [re.escape(p) for p in name.casefold().split()]
@@ -530,9 +547,36 @@ def _script_text(story: Story) -> str:
     return "\n".join([_script(story), story.title, story.description])
 
 
-def title_problem(story: Story, used: Sequence[Source]) -> str | None:
-    """The title names a streamer and the game of the story's clips, as whole words."""
-    streamers = [n for s in used for n in (s.login, s.name) if n]
+def _known_as(source: Source, lexicon: Lexicon) -> list[str]:
+    """The channel's own names for the source's streamer (`Lexicon.known_as`), each of at
+    least `MIN_NAME_CHARS` letters or digits."""
+    login = source.login.casefold()  # Twitch logins are lower case; a stored row may not be
+    return [
+        name
+        for known, name in lexicon.known_as
+        if known.casefold() == login and len(_compact(name)) >= MIN_NAME_CHARS
+    ]
+
+
+def _streamer_names(source: Source, lexicon: Lexicon, games: set[str]) -> list[str]:
+    """How a title may name the source's streamer: the login and the display name; the
+    login without its underscore tail (`caseoh_` gives caseoh, `name_99` gives name) when
+    at least `MIN_NAME_CHARS` letters or digits are left and it is neither one of `games`
+    (compacted game names) nor a `PLAIN_WORDS` word; and the channel's own name for that
+    login."""
+    names = [source.login, source.name or ""]
+    trimmed = _LOGIN_TAIL.sub("", source.login)
+    key = _compact(trimmed)
+    if len(key) >= MIN_NAME_CHARS and key not in games and key not in PLAIN_WORDS:
+        names.append(trimmed)
+    return [n for n in (*names, *_known_as(source, lexicon)) if n]
+
+
+def title_problem(story: Story, used: Sequence[Source], lexicon: Lexicon) -> str | None:
+    """The title names a streamer and the game of the story's clips, as whole words, in any
+    letter case. A streamer counts only through the story's own clips (`_streamer_names`)."""
+    games = {_compact(g) for s in used for g in s.game_names}
+    streamers = [n for s in used for n in _streamer_names(s, lexicon, games)]
     if not any(_mentions(story.title, name) for name in streamers):
         return "title does not name the streamer"
     games = [g for s in used for g in s.game_names]
@@ -588,7 +632,11 @@ def _ungrounded(
         for s in used
         for part in (s.login, s.name or "", s.title or "", s.transcript, *s.game_names)
     )
-    ground_keys = {_compact(p) for s in used for p in (s.login, s.name or "", *s.game_names)}
+    ground_keys = {
+        _compact(p)
+        for s in used
+        for p in (s.login, s.name or "", *s.game_names, *_known_as(s, lexicon))
+    }
     missing = []
     for name in lexicon.names():
         key = _compact(name)
@@ -709,7 +757,7 @@ def check_story(
     for problem in (
         length_problem(story),
         clips_first_problem(plan),
-        title_problem(story, used),
+        title_problem(story, used, lexicon),
         copy_problem(story),
     ):
         if problem:

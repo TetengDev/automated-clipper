@@ -121,6 +121,7 @@ from clipper.render import (
     InvalidClipError,
     RenderError,
     Runner,
+    StagedClip,
     ThumbStill,
     child_env,
     run_process,
@@ -174,7 +175,7 @@ class _NoAsr:
 
 
 @dataclass(frozen=True)
-class _Story:
+class Story:
     clip_id: int
     rank: int
     version: int
@@ -185,7 +186,7 @@ class _Story:
     story_format: dict[str, Any]
 
 
-def _stories(conn: sqlite3.Connection, job_id: int) -> tuple[int, list[_Story]]:
+def _stories(conn: sqlite3.Connection, job_id: int) -> tuple[int, list[Story]]:
     """(all clips of the job, the stories still waiting for their render)."""
     total = int(
         conn.execute("SELECT COUNT(*) FROM clips WHERE job_id = ?", (job_id,)).fetchone()[0]
@@ -201,7 +202,7 @@ def _stories(conn: sqlite3.Connection, job_id: int) -> tuple[int, list[_Story]]:
     stories = []
     for row in rows:
         stories.append(
-            _Story(
+            Story(
                 clip_id=int(row[0]),
                 rank=int(row[1]),
                 version=int(row[2]),
@@ -267,7 +268,7 @@ def _words(path: Path | None) -> tuple[rp.SourceWord, ...]:
 
 
 def _thumb(
-    story: _Story, story_input: rp.StoryInput, palette: str, sources: Sequence[Path]
+    story: Story, story_input: rp.StoryInput, palette: str, sources: Sequence[Path]
 ) -> ThumbStill | None:
     """The custom thumbnail's still, or None (the frame grab stays the thumbnail)."""
     try:
@@ -315,7 +316,7 @@ class _FaceFinder:
 
 
 def _found_faces(
-    story: _Story,
+    story: Story,
     wanted: dict[int, tuple[fd.Orientation, set[float]]],
     sources: Sequence[Path],
     find: _FaceFinder,
@@ -353,7 +354,7 @@ def _found_faces(
 
 
 def _face_zooms(
-    story: _Story,
+    story: Story,
     story_input: rp.StoryInput,
     plan: rp.ShortPlan,
     sources: Sequence[Path],
@@ -394,7 +395,7 @@ def _face_zooms(
 
 
 def _story_input(
-    conn: sqlite3.Connection, media_dir: Path, story: _Story
+    conn: sqlite3.Connection, media_dir: Path, story: Story
 ) -> tuple[rp.StoryInput, list[Path]]:
     """The planner's input and each excerpt's source file, in excerpt order."""
     try:
@@ -458,6 +459,46 @@ def _icon(channel: Channel, brand_dir: Path) -> Path:
     return path
 
 
+def _brand(channel: Channel) -> rp.Brand:
+    return rp.Brand(
+        watermark=channel.watermark,
+        text=channel.watermark_text or channel.brand_name,
+        icon=ICON_PUBLIC,
+        channel=channel.brand_name,
+    )
+
+
+@dataclass(frozen=True)
+class Rendered:
+    """One Short rendered and checked, its files staged (not published yet)."""
+
+    staged: StagedClip
+    palette: str
+    gate_reasons: list[str]
+
+
+def render_story(
+    job: Job,
+    ctx: StageContext,
+    channel: Channel,
+    story: Story,
+    *,
+    brand_dir: Path,
+    runner: Runner,
+    render_dir: Path | None = None,
+) -> Rendered:
+    """Render one story outside the stage, as the stage renders each story: for "regenerate
+    with note" (CLP-149b), whose caller holds the render slot and owns every failure. Any
+    error is raised; nothing is archived, freed or counted here."""
+    deadline = Deadline()  # a fresh stage budget fits one Short (COMMENTARY_WORST_CASE_S)
+    icon = _icon(channel, brand_dir)
+    find = _FaceFinder(runner, deadline)
+    staged, plan, reasons = _render_one(
+        job, ctx, story, _brand(channel), icon, deadline, runner, render_dir, find
+    )
+    return Rendered(staged, plan.props.palette.name, reasons)
+
+
 def render_stories(
     job: Job,
     ctx: StageContext,
@@ -511,13 +552,8 @@ def _render_stories(
         return
     channel = _channel(job, load(ctx))
     icon = _icon(channel, brand_dir)
-    brand = rp.Brand(
-        watermark=channel.watermark,
-        text=channel.watermark_text or channel.brand_name,
-        icon=ICON_PUBLIC,
-        channel=channel.brand_name,
-    )
-    left_out: list[tuple[_Story, str, Path]] = []
+    brand = _brand(channel)
+    left_out: list[tuple[Story, str, Path]] = []
     retry: RenderError | None = None
     rendered = counted = worst = 0
     find = _FaceFinder(runner, deadline)
@@ -615,7 +651,7 @@ def _rendered(conn: sqlite3.Connection, job_id: int) -> int:
     )
 
 
-def _settle(job: Job, ctx: StageContext, left_out: Sequence[tuple[_Story, str, Path]]) -> None:
+def _settle(job: Job, ctx: StageContext, left_out: Sequence[tuple[Story, str, Path]]) -> None:
     """The stage is over: archive what was left out (its clips go back to the pool), then
     fail the job if no Short of the day rendered."""
     reasons = [reason for _, reason, _ in left_out]
@@ -635,12 +671,12 @@ def _settle(job: Job, ctx: StageContext, left_out: Sequence[tuple[_Story, str, P
         raise PermanentError("no commentary Short could be rendered: " + "; ".join(reasons))
 
 
-def _published(media_dir: Path, story: _Story) -> list[Path]:
+def _published(media_dir: Path, story: Story) -> list[Path]:
     clip_dir = media_dir / "clips" / str(story.rank)
     return [clip_dir / f"v{story.version}.{ext}" for ext in ("mp4", "jpg", "json")]
 
 
-def _forget(media_dir: Path, story: _Story) -> None:
+def _forget(media_dir: Path, story: Story) -> None:
     """An archived story's failure marker and any file a failed publish left behind."""
     for path in (_marker(media_dir, story.rank), *_published(media_dir, story)):
         with contextlib.suppress(OSError):
@@ -697,14 +733,14 @@ def release_given_up(conn: sqlite3.Connection, media_dir: Path, job_id: int) -> 
 def _render_one(
     job: Job,
     ctx: StageContext,
-    story: _Story,
+    story: Story,
     brand: rp.Brand,
     icon: Path,
     deadline: Deadline,
     runner: Runner,
     render_dir: Path | None,
     find: _FaceFinder,
-) -> tuple[Any, rp.ShortPlan, list[str]]:
+) -> tuple[StagedClip, rp.ShortPlan, list[str]]:
     rank, version = story.rank, story.version
     voice_dir = ctx.media_dir / "clips" / str(rank) / VOICE_DIR / f"v{version}"
     narration, voice_json = voice_dir / NARRATION, voice_dir / VOICE_JSON

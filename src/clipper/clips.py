@@ -49,6 +49,7 @@ class ReviewAction(StrEnum):
     EXPORT = "export"
     EXPORT_FAILED = "export_failed"
     VARIANTS_EDITED = "variants_edited"
+    REGENERATE = "regenerate"  # a commentary Short's "regenerate with note" (CLP-149b)
     ARCHIVE = "archive"  # by the janitor, after review_expiry_days (CLP-38)
 
 
@@ -61,7 +62,8 @@ REJECT_REASONS: tuple[str, ...] = (
     "other",
 )
 
-# Allowed moves for the review actions handled here (edit/regenerate come later).
+# Allowed moves for the review actions handled here. "Regenerate with note" on a commentary
+# Short (CLP-149b) moves pending_review to re_rendering in `clipper.commentary.regenerate`.
 TRANSITIONS: dict[ClipStatus, frozenset[ClipStatus]] = {
     ClipStatus.PENDING_REVIEW: frozenset({ClipStatus.APPROVED, ClipStatus.REJECTED}),
     ClipStatus.NEEDS_ATTENTION: frozenset({ClipStatus.APPROVED, ClipStatus.REJECTED}),

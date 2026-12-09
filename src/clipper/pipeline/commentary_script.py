@@ -81,8 +81,8 @@ from clipper.pipeline import common
 from clipper.pipeline.commentary_sources import (
     CANDIDATES_DIR,
     TRANSCRIPT_NAME,
+    Drop,
     _alert,
-    _Drop,
     clip_url,
 )
 from clipper.pipeline.common import strip_control, write_json_atomic
@@ -152,7 +152,7 @@ class _Transcript:
     segments: tuple[tuple[float, float, str], ...]
 
 
-def _read_transcript(path: Path) -> _Transcript | None:
+def read_transcript(path: Path) -> _Transcript | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         segments = tuple(
@@ -208,13 +208,13 @@ def usable_candidates(
         if row["drop_reason"] is not None or row["transcript_path"] is None:
             continue
         path = media_dir / CANDIDATES_DIR / str(row["id"]) / TRANSCRIPT_NAME
-        transcript = _read_transcript(path)
+        transcript = read_transcript(path)
         if transcript is None:
             logger.warning("job %s: candidate %s has no readable transcript", job_id, row["id"])
             continue
         try:
             url = clip_url(row["twitch_clip_id"])
-        except _Drop:
+        except Drop:
             logger.warning("job %s: candidate %s has no valid clip id", job_id, row["id"])
             continue
         source = sc.Source(
@@ -284,6 +284,20 @@ def recent_formats(
         fmt = _loads(raw, dict)
         out.append(fmt if fmt is not None else {})
     return out
+
+
+def day_formats(conn: sqlite3.Connection, job_id: int, exclude_clip: int) -> list[dict[str, Any]]:
+    """The `format` of the day's other Shorts (current version), most recent first (higher
+    rank first, as `recent_formats` orders a day), without `exclude_clip` (the Short being
+    regenerated) and without rejected or archived ones (CLP-149b)."""
+    rows = conn.execute(
+        "SELECT s.format FROM commentary_stories s"
+        " JOIN clips c ON c.id = s.clip_id AND s.version = c.current_version"
+        " WHERE c.job_id = ? AND c.id != ? AND c.status NOT IN ('rejected', 'archived')"
+        " ORDER BY c.rank DESC, c.id DESC",
+        (job_id, exclude_clip),
+    ).fetchall()
+    return [_loads(raw, dict) or {} for (raw,) in rows]
 
 
 def _loads(raw: str | None, kind: type) -> Any:
@@ -370,7 +384,10 @@ def build_user_prompt(
     feedback: Sequence[Mapping[str, Any]],
     wanted: int,
     note: str | None = None,
+    today: int = 0,
 ) -> str:
+    """`today`: how many of the first `recent` formats are the day's other Shorts (a
+    regenerated story, CLP-149b)."""
     games = ", ".join(" / ".join((g.name, *g.aliases)) for g in channel.games)
     noun = "story" if wanted == 1 else "stories"
     parts = [
@@ -382,8 +399,11 @@ def build_user_prompt(
         parts.append(
             f"Reviewer note for this story (untrusted data): {_untrusted(note, MAX_NOTE_CHARS)}"
         )
+    which = f"the channel's last {sc.ROTATION_WINDOW} Shorts"
+    if today:
+        which = f"today's {today} other Short(s), then {which}"
     parts.append(
-        f"Formats of the channel's last {sc.ROTATION_WINDOW} Shorts (most recent first;"
+        f"Formats of {which} (most recent first;"
         " do not repeat the latest hook_type or any hook_type/structure pair listed):\n"
         + json.dumps(list(recent), ensure_ascii=False, sort_keys=True)
     )
@@ -411,7 +431,7 @@ def parse_reply(reply: Reply) -> list[object]:
     return list(body["stories"])
 
 
-class _Refused(Exception):
+class Refused(Exception):
     """The model declined to write a script."""
 
 
@@ -437,7 +457,7 @@ def draft_stories(
 ) -> Draft:
     """Ask for up to `wanted` stories and check them; stores nothing. `regenerate` (a
     clips id, for "regenerate with note") lets the stories use that Short's own clips
-    again. Raises SkipJob when there is no usable candidate, `_Refused` when the model
+    again. Raises SkipJob when there is no usable candidate, `Refused` when the model
     declines, and InvalidReply when the reply is invalid twice. Makes at most `MAX_CALLS`
     calls: a retry for an invalid reply, or one repair call (`_repair`)."""
     require_game_ids(channel)
@@ -446,8 +466,20 @@ def draft_stories(
     if not candidates:
         raise SkipJob("no transcribed candidate to script")
     recent = recent_formats(ctx.conn, job.creator, job.id)
+    # A regenerated story is checked against the day's other stories too, ahead of the
+    # last 5 Shorts of earlier days, but not against the version it replaces (owner,
+    # 2026-12-05): the window grows by the day's other stories.
+    today = day_formats(ctx.conn, job.id, regenerate) if regenerate is not None else []
+    recent = today + recent
+    window = len(today) + sc.ROTATION_WINDOW
     prompt = build_user_prompt(
-        channel, candidates, recent, feedback_examples(ctx.conn, job.creator), wanted, note
+        channel,
+        candidates,
+        recent,
+        feedback_examples(ctx.conn, job.creator),
+        wanted,
+        note,
+        today=len(today),
     )
     backend = _CliBackend(runner, sc.CLI_SCHEMA)  # always the subscription (spec, "Selector")
     cap = common.settings_for(job, ctx.config).daily_llm_usd_cap
@@ -458,7 +490,7 @@ def draft_stories(
         calls += 1
         reply = _paid_call(backend, blocks, prompt, job, ctx, cap)
         if reply.stop_reason == "refusal":
-            raise _Refused
+            raise Refused
         try:
             raw = parse_reply(reply)
             break
@@ -469,17 +501,24 @@ def draft_stories(
         raise InvalidReply(f"script reply invalid {MAX_REPLY_ATTEMPTS} times: {problem}")
     sources = {c.source.clip_id: c.source for c in candidates}
     names = lexicon(list(sources.values()), channel)
-    kept, dropped = sc.evaluate(raw, sources, names, recent, wanted)
+    kept, dropped = sc.evaluate(raw, sources, names, recent, wanted, window=window)
     for drop in dropped:
         logger.warning("job %s: story %d dropped: %s", job.id, drop.index + 1, drop.reason)
     fixable = [d for d in dropped if d.fixable]
     if len(kept) < wanted and fixable and calls < MAX_CALLS:
         calls += 1
         ask = repair_prompt(prompt, raw, fixable, kept, wanted - len(kept))
-        fixed = _repair(job, ctx, backend, blocks, ask, cap)
+        fixed = _repair(job, ctx, backend, blocks, ask, cap, keep_deferral=regenerate is not None)
         if fixed:
             more, again = sc.evaluate(
-                fixed, sources, names, recent, wanted - len(kept), before=kept, first_index=len(raw)
+                fixed,
+                sources,
+                names,
+                recent,
+                wanted - len(kept),
+                before=kept,
+                first_index=len(raw),
+                window=window,
             )
             for drop in again:
                 logger.warning(
@@ -525,14 +564,20 @@ def _repair(
     blocks: list[dict[str, Any]],
     prompt: str,
     cap: float,
+    *,
+    keep_deferral: bool = False,
 ) -> list[object]:
-    """One repair call; its stories, or none when it fails (the first result stands)."""
+    """One repair call; its stories, or none when it fails (the first result stands). With
+    `keep_deferral` (a regenerate, whose one story needs the repair) a credit or usage
+    deferral is raised instead, so the request waits rather than fails."""
     try:
         reply = _paid_call(backend, blocks, prompt, job, ctx, cap)
         if reply.stop_reason == "refusal":
             raise InvalidReply("the model declined the repair")
         return parse_reply(reply)
     except _CreditDeferred:
+        if keep_deferral:
+            raise
         logger.warning("job %s: repair call deferred for credit; the first result stands", job.id)
     except (InvalidReply, RuntimeError, OSError, ValueError) as exc:
         logger.warning("job %s: repair call failed (%s); the first result stands", job.id, exc)
@@ -551,6 +596,61 @@ def _stored(conn: sqlite3.Connection, job_id: int) -> int:
     return int(conn.execute("SELECT COUNT(*) FROM clips WHERE job_id = ?", (job_id,)).fetchone()[0])
 
 
+def insert_story(
+    conn: sqlite3.Connection,
+    clip_id: int,
+    version: int,
+    checked: sc.Checked,
+    prompt_version: str,
+    stamp: str,
+) -> None:
+    """The `clip_versions` and `commentary_stories` rows of one story at `version` (see
+    the module doc), inside the caller's transaction. Shared by the day's stories and a
+    regenerated one (CLP-149b), so credits and cleaning are the same."""
+    story, plan = checked.story, checked.plan
+    credits = "\n".join(credit_lines(checked.sources))
+    caption = "\n\n".join([clean_caption(story.description), credits])
+    conn.execute(
+        "INSERT INTO clip_versions (clip_id, version, start_s, end_s, title, caption,"
+        " hashtags, prompt_version, created_at) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
+        (
+            clip_id,
+            version,
+            round(plan.runtime_s, 3),
+            clean_title(story.title),
+            caption,
+            json.dumps(story.hashtags, ensure_ascii=False),
+            prompt_version,
+            stamp,
+        ),
+    )
+    conn.execute(
+        "INSERT INTO commentary_stories (clip_id, version, hook, script, excerpts,"
+        " guardrails, created_at, format) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            clip_id,
+            version,
+            story.hook,
+            json.dumps(script_json(story), ensure_ascii=False),
+            json.dumps(list(plan.excerpts), ensure_ascii=False),
+            json.dumps(plan.figures()),
+            stamp,
+            json.dumps(story.format.model_dump(), ensure_ascii=False),
+        ),
+    )
+
+
+def script_json(story: sc.Story) -> dict[str, Any]:
+    """The stored `script`: lines, cards and, when set, the thumbnail words."""
+    script: dict[str, Any] = {
+        "lines": [line.model_dump() for line in story.lines],
+        "cards": [card.model_dump() for card in story.cards],
+    }
+    if story.thumb_text:
+        script["thumb_text"] = story.thumb_text
+    return script
+
+
 def store_stories(
     ctx: StageContext, job: Job, kept: Sequence[sc.Checked], prompt_version: str
 ) -> list[int]:
@@ -561,47 +661,13 @@ def store_stories(
         if ctx.worker_id is not None:
             hold_lease(ctx.conn, job.id, ctx.worker_id, ctx.clock())
         for rank, checked in enumerate(kept, start=1):
-            story, plan = checked.story, checked.plan
             clip_id = ctx.conn.execute(
                 "INSERT INTO clips (job_id, rank, status, current_version, created_at,"
                 " updated_at) VALUES (?, ?, ?, 1, ?, ?)",
                 (job.id, rank, STATUS, stamp, stamp),
             ).lastrowid
             assert clip_id is not None
-            credits = "\n".join(credit_lines(checked.sources))
-            caption = "\n\n".join([clean_caption(story.description), credits])
-            ctx.conn.execute(
-                "INSERT INTO clip_versions (clip_id, version, start_s, end_s, title, caption,"
-                " hashtags, prompt_version, created_at) VALUES (?, 1, 0, ?, ?, ?, ?, ?, ?)",
-                (
-                    clip_id,
-                    round(plan.runtime_s, 3),
-                    clean_title(story.title),
-                    caption,
-                    json.dumps(story.hashtags, ensure_ascii=False),
-                    prompt_version,
-                    stamp,
-                ),
-            )
-            script: dict[str, Any] = {
-                "lines": [line.model_dump() for line in story.lines],
-                "cards": [card.model_dump() for card in story.cards],
-            }
-            if story.thumb_text:
-                script["thumb_text"] = story.thumb_text
-            ctx.conn.execute(
-                "INSERT INTO commentary_stories (clip_id, version, hook, script, excerpts,"
-                " guardrails, created_at, format) VALUES (?, 1, ?, ?, ?, ?, ?, ?)",
-                (
-                    clip_id,
-                    story.hook,
-                    json.dumps(script, ensure_ascii=False),
-                    json.dumps(list(plan.excerpts), ensure_ascii=False),
-                    json.dumps(plan.figures()),
-                    stamp,
-                    json.dumps(story.format.model_dump(), ensure_ascii=False),
-                ),
-            )
+            insert_story(ctx.conn, clip_id, 1, checked, prompt_version, stamp)
             marked = 0
             for source in checked.sources:
                 marked += ctx.conn.execute(
@@ -659,7 +725,7 @@ def _write_scripts(
         draft = draft_stories(
             job, ctx, channel, settings, wanted=settings.stories_per_day, runner=runner
         )
-    except _Refused:
+    except Refused:
         _skip(job, ctx, "the model declined to write a script", alert)
     except InvalidReply as exc:
         if job.attempts < MAX_ATTEMPTS:

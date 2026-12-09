@@ -89,6 +89,7 @@ APP_ENV_NAMES = frozenset(
         "CLIPPER_MODELS_DIR",
         "CLIPPER_OUTPUT_DIR",
         "CLIPPER_RENDER_DIR",
+        "CLIPPER_REVIEW_URL",
         "CLIPPER_SLOW_TESTS",
         "CLIPPER_WORKER_ID",
         "CLIPPER_YTDLP_CACHE_DIR",

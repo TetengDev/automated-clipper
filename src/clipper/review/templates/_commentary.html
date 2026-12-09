@@ -1,0 +1,82 @@
+{# A commentary Short's sections (CLP-149b). Every value from a clip, a transcript or
+   Twitch is untrusted: autoescaped, never marked safe. #}
+{% set c = commentary %}
+<section class="commentary" id="commentary-script" aria-labelledby="script-heading">
+  <h2 id="script-heading">Script</h2>
+  {% if c.hook %}<p class="hook"><strong>Hook:</strong> {{ c.hook }}</p>{% endif %}
+  {% if c.lines %}
+  <ol class="script-lines">
+    {% for line in c.lines %}
+    {% if line.ours %}
+    <li class="line ours {{ line.kind }}"><span class="at">{{ "%.1f" % line.time_s }}s</span>
+      <span class="who">Ours ({{ line.kind }})</span> {{ line.text }}</li>
+    {% else %}
+    <li class="line streamer"><span class="at">{{ "%.1f" % line.time_s }}s</span>
+      <span class="who">Streamer ({{ line.login }})</span> {{ line.text }}</li>
+    {% endif %}
+    {% endfor %}
+  </ol>
+  {% else %}
+  <p class="muted">No readable script.</p>
+  {% endif %}
+  {% if c.cards %}
+  <h3>Cards</h3>
+  <ul class="script-cards">
+    {% for card in c.cards %}
+    <li>{{ card.text }} <span class="muted">(after clip {{ card.after_clip + 1 }}, {{ "%.1f" % card.duration_s }} s)</span></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="commentary" id="commentary-clips" aria-labelledby="clips-heading">
+  <h2 id="clips-heading">Clips used</h2>
+  {% if c.clips %}
+  <ol class="used-clips">
+    {% for used in c.clips %}
+    <li><strong>{{ used.name }}</strong> (twitch.tv/{{ used.login }}) · {{ used.title }}
+      {% if used.url %}· <a href="{{ used.url }}" target="_blank" rel="noopener noreferrer">Twitch clip</a>{% endif %}
+      <br><span class="muted">score {{ "%.1f" % used.score if used.score is not none else "–" }} ·
+      rank {{ used.rank if used.rank is not none else "–" }} ·
+      excerpt {{ "%.1f" % used.start_s }}–{{ "%.1f" % used.end_s }} s · at {{ "%.1f" % used.at_s }} s in the Short</span></li>
+    {% endfor %}
+  </ol>
+  {% else %}
+  <p class="muted">No readable clip plan.</p>
+  {% endif %}
+</section>
+
+<section class="commentary" id="commentary-figures" aria-labelledby="figures-heading">
+  <h2 id="figures-heading">Clips first</h2>
+  <ul>
+    <li>Clip share of the runtime: {{ "%.0f%%" % (c.clip_share * 100) if c.clip_share is not none else "–" }}</li>
+    <li>Longest gap between our lines: {{ "%.1f s" % c.max_gap_s if c.max_gap_s is not none else "–" }}</li>
+  </ul>
+</section>
+
+{% if v.thumb_path %}
+<section class="commentary" aria-labelledby="thumb-heading">
+  <h2 id="thumb-heading">Thumbnail</h2>
+  <img class="commentary-thumb" src="/media/clip/{{ clip.id }}/{{ v.version }}/thumb" alt="The Short's thumbnail" loading="lazy">
+</section>
+{% endif %}
+
+<section class="commentary" id="commentary-ranking" aria-labelledby="ranking-heading">
+  <h2 id="ranking-heading">Trending streamers today</h2>
+  {% if c.ranking %}
+  <ol class="ranking">
+    {% for r in c.ranking %}
+    <li>{{ r.rank }}. {{ r.name }} (twitch.tv/{{ r.login }}) · {{ "%.0f" % r.views_per_hour }} views/h · {{ r.clip_count }} clip(s){% if r.pinned %} · pinned{% endif %}</li>
+    {% endfor %}
+  </ol>
+  {% else %}
+  <p class="muted">No ranking stored for this day.</p>
+  {% endif %}
+</section>
+
+<fieldset class="commentary checklist" id="commentary-checklist">
+  <legend>Before you approve (not required)</legend>
+  <label><input type="checkbox"> Facts match the clips</label>
+  <label><input type="checkbox"> Nothing sensitive</label>
+  <label><input type="checkbox"> Credit lines are right</label>
+</fieldset>

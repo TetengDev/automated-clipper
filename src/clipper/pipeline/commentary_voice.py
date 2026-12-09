@@ -432,6 +432,44 @@ def make_synth(media_dir: Path) -> Synth:
 load_config = discovery.load_commentary_config
 
 
+def voice_story(
+    media_dir: Path,
+    out_dir: Path,
+    script: str,
+    runtime: float,
+    voice: str,
+    speed: float,
+    engine: list[Synth],
+) -> str | None:
+    """Voice one stored script into `out_dir` (`narration.wav`, then `voice.json`). Returns
+    a short note for the log, or None when `out_dir` already holds this script's voice.
+    `engine` holds the synth, made on first use (`make_synth`); the caller removes the TTS
+    temp dir. Raises _Drop when the story can never be voiced. Shared by the stage and by
+    a regenerated story (CLP-149b)."""
+    key = script_sha256(script, voice, speed)
+    if _voiced(out_dir, key):
+        return None
+    lines = parse_lines(script)
+    if not engine:
+        engine.append(make_synth(media_dir))
+    narration = place_narration(lines, runtime, voice, speed, engine[0])
+    meta = voice_json(
+        lines,
+        narration,
+        runtime_s=runtime,
+        voice=voice,
+        speed=speed,
+        key=key,
+        engine_version=engine[0].engine_version,
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / META_NAME).unlink(missing_ok=True)
+    write_wav(out_dir / WAV_NAME, mix(narration.placed, runtime))
+    write_json_atomic(out_dir / META_NAME, meta)
+    speeds = sorted({p.take.audio.speed for p in narration.placed})
+    return f"{meta['timing_source']} timings, speeds {speeds}, synth {narration.synth_s:.1f} s"
+
+
 def voice_stories(
     job: Job,
     ctx: StageContext,
@@ -459,41 +497,16 @@ def voice_stories(
             try:
                 script, runtime = _story(ctx.conn, clip)
                 out_dir = voice_dir(ctx.media_dir, clip.rank, clip.version)
-                key = script_sha256(script, voice, speed)
-                if _voiced(out_dir, key):
-                    logger.info("job %s: story %s already voiced", job.id, clip.rank)
-                    voiced += 1
-                    continue
-                lines = parse_lines(script)
-                if not engine:
-                    engine.append(make_synth(ctx.media_dir))
-                narration = place_narration(lines, runtime, voice, speed, engine[0])
+                done = voice_story(ctx.media_dir, out_dir, script, runtime, voice, speed, engine)
             except _Drop as exc:
                 _drop(ctx, job, clip, str(exc))
                 dropped.append(str(exc))
                 continue
-            meta = voice_json(
-                lines,
-                narration,
-                runtime_s=runtime,
-                voice=voice,
-                speed=speed,
-                key=key,
-                engine_version=engine[0].engine_version,
-            )
-            out_dir.mkdir(parents=True, exist_ok=True)
-            (out_dir / META_NAME).unlink(missing_ok=True)
-            write_wav(out_dir / WAV_NAME, mix(narration.placed, runtime))
-            write_json_atomic(out_dir / META_NAME, meta)
             voiced += 1
-            logger.info(
-                "job %s: story %s voiced (%s timings, speeds %s, synth %.1f s)",
-                job.id,
-                clip.rank,
-                meta["timing_source"],
-                sorted({p.take.audio.speed for p in narration.placed}),
-                narration.synth_s,
-            )
+            if done is None:
+                logger.info("job %s: story %s already voiced", job.id, clip.rank)
+            else:
+                logger.info("job %s: story %s voiced (%s)", job.id, clip.rank, done)
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
     if voiced:

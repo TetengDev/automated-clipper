@@ -77,7 +77,7 @@ re-reads YouTube's Help Center monetization policies before applying for the Par
 | Music | Only files in the configured `music_dir`, which the owner fills from the YouTube Audio Library with the "Attribution not required" filter. These are used on YouTube only, until reuse on other platforms is checked. Ducking is a per-frame volume curve in Remotion (`interpolate`); loudness stays the existing two-pass ffmpeg `loudnorm`, with a −13 LUFS target for commentary Shorts. Empty or unset means no music. | No music the code cannot account for. |
 | Dependencies | No dependency that needs PyTorch. Models run on onnxruntime, which faster-whisper already brings. | PyTorch adds about 1 GB to the CPU image. |
 | Storage | Each story becomes a `clips` row under the day's job (`rank` 1..`stories_per_day`, status `re_rendering` until CLP-148 renders it, so it is never reviewable without a video) with its version in `clip_versions` (`start_s = 0`, `end_s` = runtime; title, description with credit lines as `caption`, hashtags, the prompt name as `prompt_version`). `commentary_stories` holds the version's `hook`, `script` (JSON `{"lines": [{text, time_s, kind}], "cards": [{text, after_clip, duration_s}]}`, plus `thumb_text` when the story has thumbnail words, CLP-148b), clip plan (`excerpts`: a JSON array of `{clip_id, start_s, end_s, at_s, candidate_id, login, url, source_kind}`, `at_s` being where the clip starts on the Short's timeline; this replaces the `after_sentence` shape in migration `0011`'s comment), clips-first figures (`guardrails`: `runtime_s`, `clip_s`, `card_s`, `clip_share`, `card_share`, `line_count`, `spoken_words`, `max_gap_s`, `speech_start_s`, `clip_count`) and `format`. The stage writes all of a day's stories, and each used candidate's `used_by_clip_id`, in one transaction fenced on the job's lease; a re-run that finds them stored makes no second call. `story_candidates` holds every discovered Twitch clip (unique on the Twitch clip id) with its score, whether its streamer is pinned, and the clip id of the Short that used it. `streamer_rankings` holds each day's trending-streamer ranking. These tables are in migrations `0011` and `0012`. New fields (for example loudness peaks or the thumbnail path) go in a later migration. YouTube moments (CLP-152) get their own storage in a later migration. | The review app, export, janitor and posting all key on `clips`; they work with no new path. |
-| Review | The clip page for a commentary clip shows the script, each clip with a link to its Twitch clip, its score and rank, the clips-first figures, the day's trending-streamer ranking, and a checklist (facts match the clips, nothing sensitive, credit lines right). Approve is one tap. Reject and "regenerate with note" work as for clips; regenerate re-runs `scripting` for that one story with the note: CLP-146 provides `draft_stories(..., wanted=1, note=..., regenerate=<clip id>)` in `clipper.pipeline.commentary_script`, which writes and checks stories without storing them and lets the story reuse that Short's own clips; CLP-149 stores the result as the clip's next version (and decides how the day's other stories count for rotation). One Discord ping per day when the Shorts are ready: "N commentary Shorts ready". There is no auto-approve. | The owner's one manual step, from the phone. |
+| Review | The clip page for a commentary clip shows the script, each clip with a link to its Twitch clip, its score and rank, the clips-first figures, the day's trending-streamer ranking, and a checklist (facts match the clips, nothing sensitive, credit lines right). Approve is one tap. Reject and "regenerate with note" work as for clips; regenerate re-runs `scripting` for that one story with the note: CLP-146 provides `draft_stories(..., wanted=1, note=..., regenerate=<clip id>)` in `clipper.pipeline.commentary_script`, which writes and checks stories without storing them and lets the story reuse that Short's own clips; CLP-149 stores the result as the clip's next version (and decides how the day's other stories count for rotation). One Discord ping per day when the Shorts are ready: "N commentary Shorts ready". There is no auto-approve. **Built in CLP-149b** (2026-12-05); see "Review (CLP-149b)". | The owner's one manual step, from the phone. |
 | Insights tags | At approval, the review app tags the post with `tag_post` (`src/clipper/insights/tags.py`, [CLP-154](https://linear.app/tengdev/issue/CLP-154)) from the story's `format`, clips and slot. | The insights page compares each Short with the channel's median, with no manual tagging. |
 | Selector | Scripting runs `claude -p` on the owner's Claude subscription: the `claude_cli` selector (`Selector = Literal["api", "claude_cli"]` in `src/clipper/config.py`; the global default is `"api"`). The commentary path always uses `claude_cli`, whatever the global `selector` says. It never requires or suggests `ANTHROPIC_API_KEY`. The image already installs a pinned `claude` binary (`Dockerfile`). **Open risk:** the CLI must run headless inside the worker container, authenticated with `CLAUDE_CODE_OAUTH_TOKEN`; this is not yet proven for the commentary prompt. | The subscription has no per-call cost. |
 | Posting | See "Posting for commentary accounts (CLP-149)". | |
@@ -143,6 +143,119 @@ channel's TTS stays away from campaign accounts.
   starts the 14-day ramp. A Short approved during the hold is not scheduled later on its
   own: once exported its page has no approve button (the approve route would still
   schedule it if posted to again), so CLP-150 must reschedule any it wants to post.
+
+## Review (CLP-149b)
+
+**Built in CLP-149b** (2026-12-05; owner picks the same day: the checklist is shown, not
+required; rotation on regenerate excludes the version it replaces; 3 regenerates per Short;
+after review: interruptions do not count, the rotation window stays as built, the ping
+counts `needs_attention` Shorts too).
+
+- **Clip page.** For a commentary Short (job `platform = 'commentary'`) the clip page
+  (`clipper.review.commentary`, `_commentary.html`) shows: the hook; the script as one
+  timeline, each line marked ours (spoken or callout) or the streamer's (the transcript
+  segments inside each used excerpt, read from `candidates/<id>/transcript.json` and placed
+  at `at_s`); the cards; each used clip (streamer, clip title, a Twitch link built from the
+  validated clip id with `clip_url`, never the stored `url`, its score, its rank and the
+  excerpt range); the clips-first figures (`guardrails.clip_share`, `max_gap_s`); the
+  day's trending-streamer ranking (`streamer_rankings`); the thumbnail; and the checklist
+  (facts match the clips, nothing sensitive, credit lines right), which is shown but not
+  required: approve stays one tap. A clip's **rank** is its place among the day's
+  candidates that passed the filters (`skip_reason IS NULL`), in the day's order: pinned
+  first, then score, then the newer clip (`discovery.day_candidates`, used clips
+  included). Everything is autoescaped; an unreadable story row shows less, never an
+  error. Queue cards mark a commentary Short with a "Commentary" badge. Ordinary clip
+  pages are unchanged.
+- **Regenerate with note.** A note field (at most 500 characters, `MAX_NOTE_CHARS`) and a
+  button, shown while the Short is `pending_review`, has had fewer than 3 regenerates and
+  its day's job is `clips_ready`. `POST /clip/{id}/regenerate` checks the same rules
+  (`clipper.commentary.regenerate.request_regenerate`) in one `BEGIN IMMEDIATE`
+  transaction, with the page's version, which is required (409 when stale, wrong status,
+  at the cap, or the day still being made; 422 for a long note or a missing version; 404
+  for an ordinary clip). Line breaks are stored as `\n` and count as one character, as
+  the browser's `maxlength` counts them (it sends CRLF). It records a
+  `commentary_regenerations` row (migration `0017`), moves the Short to `re_rendering` on
+  its current version and writes a `regenerate` audit row. Every request counts toward
+  the cap, a failed one too; an interrupted one is retried on the same row and uses no
+  further attempt. After 3 the button is gone and reject still works. While a Short is
+  `re_rendering`, approve, reject and the variant save are refused (409).
+- **Worker design.** A request table plus a pass on the worker's job thread
+  (`Worker.review`, run before each claim; `clipper.pipeline.commentary_regenerate`), not a
+  new job kind: a regenerate belongs to a finished day, and a job kind would fight the
+  `(platform, item_id)` key, the item-id pattern and the stage chains. The pass claims the
+  oldest due request under the **day's job lease** (the day is `clips_ready`, so no stage
+  claims it; the claim counts no attempt), which gives it the framework's fencing as is
+  (`hold_lease`, `lease_heartbeat`, `--recover-id`); requests of one day run one at a
+  time. The lease is 5 minutes, renewed every 75 s by the heartbeat, so a dead worker's
+  request is picked up within minutes. It holds a shared render slot
+  (`max_concurrent_renders`) for the whole attempt. It then runs
+  `draft_stories(wanted=1, note, regenerate=<clip id>)` (the note fenced as untrusted, `<`
+  and `>` replaced), voices the story (`commentary_voice.voice_story`) and renders it
+  (`commentary_render.render_story`) as version N+1, and stores it in one transaction
+  fenced on the lease: the `clip_versions` and `commentary_stories` rows (same credits and
+  cleaning as the day's stories, `insert_story`; the sensitive flag carried), the new
+  clips' `used_by_clip_id`, `current_version` = N+1 and `pending_review`, or
+  `needs_attention` when a quality gate failed; the files are published last. A
+  `run-worker --once` runs the due review work and still runs its one job stage.
+- **Rotation window on regenerate** (owner, kept as built). The new story is checked
+  against the day's other Shorts and then the channel's 5 Shorts before today: the window
+  is (the day's other Shorts) + 5. The day's other Shorts are their current versions,
+  without rejected or archived ones and without the version being replaced, and count as
+  the most recent. For example, on a day of 3 Shorts a regenerate of one is checked
+  against the other 2 and the 5 before today, 7 in all.
+- **Fails safe; only real failures count.** A real failure is: no story passes the
+  checks, the reply is invalid or refused, the script call fails or times out, voicing or
+  rendering fails, the store conflicts (the Short changed, or a clip of the new story was
+  taken by another Short), the channel is missing from `commentary.yaml`. The Short then
+  goes back to `pending_review` on the version the reviewer saw, the request is `failed`
+  with a short reason (shown on the clip page), one alert goes to the alert webhook, and
+  the request counts toward the cap. A regenerate never archives a Short and never frees
+  its candidates; the replaced version's clips stay marked.
+- **Interruptions do not count** (owner, 2026-12-05). When the attempt is cut short by
+  something that is not the Short's fault, the request goes back to the queue on the same
+  row, the Short stays `re_rendering`, no attempt is used and no alert is sent: a busy
+  render slot (retried after a minute); a stop or SIGTERM mid-run, or a worker that died
+  (its lease ran out; the next pass of any worker requeues it), retried after 1, 2, 4, 8
+  then 16 minutes (`stops` counts them); a deferral of the script call (the
+  subscription's usage limit or credit, `_CreditDeferred`, or the daily LLM spend cap from
+  `reserve_spend`), retried at the time the deferral names. **Bound**: at most 5 stops
+  (`MAX_STOPS`; a 6th fails it, so a request that kills its worker every time gives up
+  after about half an hour instead of crash-looping), and at most 48 hours from the
+  request (`MAX_WAIT`): a queued request older than that, or a deferral that would end
+  after it, fails. 48 hours covers the spend cap (until the next UTC midnight), the
+  5-hour usage window and hourly credit retries, and equals how long the pipeline waits
+  out a credit outage (`CREDIT_MAX_WAIT`). It does not cover a weekly usage limit (a reset
+  days away): that fails the request at once, which counts, because a Short held back for
+  days misses its posting windows and the reviewer can still approve the version they
+  saw. Past the bound the request fails, alerts once and counts, like a real failure.
+  Only the script call's deferrals are interruptions; a deferral from voicing or
+  rendering is a failure. A regenerate's repair call lets a usage or credit deferral
+  through (the day's stage keeps its first result instead).
+- **A lost lease never deletes files.** The attempt's files (voice track, staged work
+  dir, anything a failed publish left, the credit marker) and the TTS scratch dir are
+  only removed inside a transaction that confirmed this worker still holds the day's
+  lease; a worker that lost it writes nothing, deletes nothing and leaves the request to
+  the holder.
+- **Review expiry.** A commentary Short whose regenerate ended (done or failed) within
+  `review_expiry_days` is not archived by the janitor until a full window after that, so
+  a Short back on an old version is not expired right away. Ordinary clips are unchanged.
+- **Daily ping.** `clipper.commentary.ping.ReadyPing`, on the same pass before the
+  regenerates: when a commentary day is `clips_ready` with at least one Short in
+  `pending_review` or `needs_attention`, one message goes to the pings webhook
+  (`DISCORD_WEBHOOK_URL`, else the log): "2 commentary Shorts ready for review, 1 needs
+  attention (<account>, <day>): <link>", each part left out when its count is zero ("1
+  commentary Short needs attention (...)" on a day whose Shorts all failed a gate, which
+  still pings). The link is `<CLIPPER_REVIEW_URL>/queue?status=pending_review&creator=
+  <account>`, or `status=needs_attention` when nothing is pending; the review app had no
+  configured base URL, so `run-worker --review-url` / `CLIPPER_REVIEW_URL` (optional, an
+  http(s) URL without a user name or password; a value of only spaces counts as unset)
+  was added, and without it the message has no link. `commentary_pings` (migration
+  `0017`) holds one row per day with both counts (`pending`, `attention`), written before
+  the send, so a restart, a regenerate or a second worker never resends it: `sent`,
+  `logged` (no pings webhook: it only reached the log), `failed` (logged, never retried,
+  never touches the job), `nothing_pending` (neither state: no message, ever), `sending`
+  (the worker stopped mid-send; never resent), or `before_ping` (the migration's backfill
+  of days already ready, so a deploy pings no old day).
 
 ## Config
 

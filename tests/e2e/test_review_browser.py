@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import BrowserContext, Page, Playwright, Response, expect
@@ -13,7 +14,8 @@ from playwright.sync_api import BrowserContext, Page, Playwright, Response, expe
 from clipper.campaigns import Campaign
 from clipper.review.app import _INVALID_FORM, MAX_FORM_FIELDS
 from clipper.review.routes import CHECKS_UNCONFIRMED
-from e2e_support import LiveApp
+from commentary_review_support import commentary_short
+from e2e_support import VIDEO_NAME, LiveApp
 from posting_support import FakeAccount
 
 pytestmark = pytest.mark.e2e
@@ -302,3 +304,28 @@ def test_the_video_seeks_on_a_phone(
     )
     assert page.evaluate("video => video.error", video) is None
     assert 206 in video_statuses  # the browser itself fetched the video by range
+
+
+def test_a_commentary_short_shows_its_script_and_checklist_and_approves_in_one_tap(
+    live_app: StartApp, page: Page, tmp_path: Path
+) -> None:
+    app = live_app()
+    clip_id = commentary_short(app.env, tmp_path)
+    app.env.conn.execute("UPDATE clip_versions SET video_path = ?", (VIDEO_NAME,))
+    app.login(page)
+    card = page.locator(f'.clip-card[data-clip-id="{clip_id}"]')
+    expect(card.locator(".badge.commentary")).to_have_text("Commentary")
+    card.click()
+
+    script = page.locator("#commentary-script")
+    expect(script.get_by_text("Step one: drive straight into the bank.")).to_be_visible()
+    expect(script.locator(".line.streamer").first).to_contain_text("no way bro")
+    checklist = page.locator("#commentary-checklist")
+    expect(checklist.get_by_label("Facts match the clips")).not_to_be_checked()
+    expect(page.locator("#regenerate-btn")).to_be_visible()
+
+    page.locator("#approve-btn").click()  # the checklist is shown, not required
+
+    expect(page.get_by_role("status").first).to_contain_text(f"Clip {clip_id} approved")
+    assert app.env.status(clip_id) in ("approved", "exported")
+    assert len(audit(app.env.conn, clip_id, "approve")) == 1

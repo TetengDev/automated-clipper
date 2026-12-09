@@ -154,13 +154,17 @@ class Janitor:
         waiting = [str(s) for s in REVIEWABLE]
         marks = ", ".join("?" * len(waiting))
         # One write transaction: a reviewer's approve cannot land between the read and the
-        # update, so a clip that was just approved is never archived.
+        # update, so a clip that was just approved is never archived. A commentary Short
+        # whose regenerate ended within the window (CLP-149b; a failed one leaves it on its
+        # old version) waits a full window from then.
         with transaction(self.conn):
             rows = self.conn.execute(
                 "SELECT c.id, c.current_version FROM clips c"  # noqa: S608 - placeholders
                 " JOIN clip_versions v ON v.clip_id = c.id AND v.version = c.current_version"
-                f" WHERE c.status IN ({marks}) AND v.created_at < ? ORDER BY c.id",
-                (*waiting, to_iso(cutoff)),
+                f" WHERE c.status IN ({marks}) AND v.created_at < ?"
+                " AND NOT EXISTS (SELECT 1 FROM commentary_regenerations r"
+                " WHERE r.clip_id = c.id AND r.updated_at >= ?) ORDER BY c.id",
+                (*waiting, to_iso(cutoff), to_iso(cutoff)),
             ).fetchall()
             for clip_id, version in rows:
                 self.conn.execute(

@@ -146,6 +146,10 @@ class Worker:
     posting: PeriodicPass | None = None
     """Posting pass (`clipper.posting.stage.PostingStage`), run once per poll on its own
     thread by `run_forever`."""
+    review: PeriodicPass | None = None
+    """Commentary review work (CLP-149b: the daily ready ping, then one "regenerate with
+    note" request), run on the job thread before each claim, so a regenerate shares the
+    worker with the job stages. A pass that raises is logged; the job loop goes on."""
     commentary_stages: Mapping[JobStatus, StageDef] = field(default_factory=dict)
     """Commentary jobs' stages by status (`clipper.pipeline.build_commentary_stages`,
     CLP-142). Empty: this worker never claims a commentary job."""
@@ -170,7 +174,10 @@ class Worker:
         return released
 
     def run_once(self) -> bool:
-        """Process one stage of one due job. Returns False when nothing was due."""
+        """Run the review pass, then process one stage of one due job. Returns False when
+        neither had anything to do. The review pass never takes the job's turn, so
+        `run-worker --once` still runs its one job."""
+        reviewed = self._run_review()
         job: Job | None = None
         try:
             gave_up: list[tuple[sqlite3.Row, str]] = []
@@ -188,7 +195,7 @@ class Worker:
                 self._alert(row["id"], where, row["status"], redact(reason))
                 self._free_given_up(row)
             if job is None:
-                return False
+                return reviewed
             self._run_stage(job)
         except BaseException:
             # Interrupted or the outcome write failed: hand the job back now rather than
@@ -198,6 +205,16 @@ class Worker:
                     release_claim(self.conn, job, self.worker_id, self.clock())
             raise
         return True
+
+    def _run_review(self) -> bool:
+        """Run the review pass once; True when it finished something."""
+        if self.review is None:
+            return False
+        try:
+            return self.review.run_once() > 0
+        except Exception:
+            logger.exception("commentary review pass failed; retrying next poll")
+            return False
 
     def _free_given_up(self, row: sqlite3.Row) -> None:
         """Run the `on_give_up` hook of the stage a job given up at claim was in."""

@@ -164,3 +164,15 @@ table.insights th, table.insights td { text-align: left; padding: 0.25rem 0.5rem
 .goals progress { width: 100%; height: 0.75rem; }
 .tier { margin-bottom: 1rem; padding: 0.75rem 1rem; }
 .tier h3 { margin: 0 0 0.5rem; font-size: 1rem; }
+
+/* Commentary Shorts (CLP-149b) */
+.badge.commentary { font-weight: 600; }
+.commentary { margin-top: 1rem; }
+.script-lines { padding-left: 1.25rem; }
+.script-lines .line { margin: 0.2rem 0; }
+.script-lines .at { font-variant-numeric: tabular-nums; color: var(--muted); }
+.script-lines .who { font-size: 0.75rem; font-weight: 600; }
+.script-lines .line.streamer { color: var(--muted); }
+.commentary-thumb { max-width: 12rem; border-radius: 0.5rem; border: 1px solid var(--border); }
+.checklist label { display: block; }
+.regenerate textarea { width: 100%; }

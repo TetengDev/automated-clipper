@@ -718,14 +718,18 @@ def thumb_problem(story: Story, used: Sequence[Source], lexicon: Lexicon) -> str
     return None
 
 
-def rotation_problem(fmt: Mapping[str, Any], recent: Sequence[Mapping[str, Any]]) -> str | None:
-    """`recent`: the formats of the channel's latest Shorts, most recent first."""
-    window = list(recent)[:ROTATION_WINDOW]
+def rotation_problem(
+    fmt: Mapping[str, Any], recent: Sequence[Mapping[str, Any]], window: int = ROTATION_WINDOW
+) -> str | None:
+    """`recent`: the formats of the channel's latest Shorts, most recent first. `window`:
+    how many of them count (a regenerated story also counts the day's other stories,
+    CLP-149b)."""
+    latest = list(recent)[:window]
     hook, structure = fmt.get("hook_type"), fmt.get("structure")
-    if window and window[0].get("hook_type") == hook:
+    if latest and latest[0].get("hook_type") == hook:
         return f"same hook_type as the latest Short ({hook})"
-    if any(r.get("hook_type") == hook and r.get("structure") == structure for r in window):
-        return f"{hook}/{structure} was used in the last {ROTATION_WINDOW} Shorts"
+    if any(r.get("hook_type") == hook and r.get("structure") == structure for r in latest):
+        return f"{hook}/{structure} was used in the last {window} Shorts"
     return None
 
 
@@ -745,6 +749,7 @@ def check_story(
     lexicon: Lexicon,
     recent: Sequence[Mapping[str, Any]],
     taken: Iterable[str] = (),
+    window: int = ROTATION_WINDOW,
 ) -> tuple[Story, Plan, list[Source]]:
     """Every check but rotation's history update; raises Rejected with the reason."""
     story = parse_story(raw)
@@ -767,7 +772,7 @@ def check_story(
         raise Rejected(f"names not in its clips: {', '.join(missing)}", fixable=False)
     for problem in (
         profanity_problem(story, lexicon.names()),
-        rotation_problem(story.format.model_dump(), recent),
+        rotation_problem(story.format.model_dump(), recent, window),
     ):
         if problem:
             raise Rejected(problem, fixable=False)
@@ -783,11 +788,12 @@ def evaluate(
     *,
     before: Sequence[Checked] = (),
     first_index: int = 0,
+    window: int = ROTATION_WINDOW,
 ) -> tuple[list[Checked], list[Drop]]:
     """The first `wanted` stories that pass, in reply order, and each dropped one. Stories
     after the `wanted`-th kept one are not checked. `before`: stories already kept (an
     earlier reply of the same day), whose clips and formats count; `first_index` numbers
-    this reply's stories after the earlier ones."""
+    this reply's stories after the earlier ones. `window`: see `rotation_problem`."""
     kept: list[Checked] = []
     dropped: list[Drop] = []
     history = [c.story.format.model_dump() for c in reversed(before)] + list(recent)
@@ -796,7 +802,7 @@ def evaluate(
         if len(kept) >= wanted:
             break
         try:
-            story, plan, used = check_story(raw, sources, lexicon, history, taken)
+            story, plan, used = check_story(raw, sources, lexicon, history, taken, window)
         except Rejected as exc:
             dropped.append(Drop(index, str(exc), exc.fixable))
             continue

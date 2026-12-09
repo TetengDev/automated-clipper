@@ -246,9 +246,9 @@ def usable_candidates(
 
 def lexicon(sources: Sequence[sc.Source], channel: Channel) -> sc.Lexicon:
     """The streamers of the candidates the prompt shows, the channel's pinned and excluded
-    streamers, and the channel's games with their aliases. Streamers the scan saw but the
-    prompt does not show are left out: a login that is a plain word ("chat") would drop
-    clean stories."""
+    streamers, the channel's games with their aliases, and each pinned Twitch login with
+    the channel's name for it. Streamers the scan saw but the prompt does not show are left
+    out: a login that is a plain word ("chat") would drop clean stories."""
     streamers: list[str] = []
     for source in sources:
         streamers += [n for n in (source.name, source.login) if n]
@@ -256,7 +256,8 @@ def lexicon(sources: Sequence[sc.Source], channel: Channel) -> sc.Lexicon:
         streamers += [pinned.name, *([pinned.twitch] if pinned.twitch else [])]
     streamers += [e.lstrip("@") for e in channel.exclude_streamers]
     games = [n for g in channel.games for n in (g.name, *g.aliases)]
-    return sc.Lexicon(tuple(streamers), tuple(games))
+    known_as = tuple((p.twitch, p.name) for p in channel.streamers if p.twitch)
+    return sc.Lexicon(tuple(streamers), tuple(games), known_as)
 
 
 def recent_formats(
@@ -333,9 +334,12 @@ def _untrusted(text: str | None, limit: int) -> str:
     return strip_control(text or "")[:limit].replace("<", "‹").replace(">", "›")
 
 
-def _candidate_block(c: DayCandidate) -> str:
+def _candidate_block(c: DayCandidate, pinned_names: Mapping[str, str]) -> str:
+    """`pinned_names`: the channel's name for each pinned Twitch login, shown in place of the
+    display name so the model writes it ("CaseOh" for `caseoh_`)."""
     s = c.source
-    name = _untrusted(s.name, 100) or s.login  # a display name is written by its streamer
+    # A display name is written by its streamer; a pinned name by the owner, cleaned alike.
+    name = _untrusted(pinned_names.get(s.login) or s.name, 100) or s.login
     who = f"{name} (twitch.tv/{s.login})" + (", pinned" if c.pinned else "")
     game = s.game_names[0] if s.game_names else "unknown"
     peaks = "; ".join(f"{t:.1f} s {lufs:.1f} LUFS" for t, lufs in c.peaks) or "none"
@@ -387,7 +391,8 @@ def build_user_prompt(
         examples = json.dumps(list(feedback), ensure_ascii=False, sort_keys=True)
         parts.append(f"Past reviewer decisions (learn from these):\n{examples}")
     parts.append(f"The day's candidates ({len(candidates)}), best first:")
-    parts += [_candidate_block(c) for c in candidates]
+    pinned_names = {p.twitch: p.name for p in channel.streamers if p.twitch}
+    parts += [_candidate_block(c, pinned_names) for c in candidates]
     return "\n\n".join(parts)
 
 

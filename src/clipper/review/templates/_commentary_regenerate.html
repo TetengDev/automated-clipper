@@ -1,0 +1,28 @@
+{# "Regenerate with note" on a commentary Short (CLP-149b): at most 3 per Short, only while
+   it is pending review. The server checks every rule again. #}
+{% set r = commentary.regenerate %}
+<section class="commentary regenerate" aria-labelledby="regenerate-heading">
+  <h2 id="regenerate-heading">Regenerate with note</h2>
+  {% if r.active %}
+  <p id="regenerate-running">Regenerating{% if r.active.note %} with your note: “{{ r.active.note }}”{% endif %}. Reload this page later.</p>
+  {% else %}
+  {% if r.last and r.last.status == "failed" %}
+  <p class="error" id="regenerate-failed">The last regenerate failed ({{ r.last.error or "unknown error" }}); the Short stayed on v{{ r.last.from_version }}.</p>
+  {% endif %}
+  {% if r.can_regenerate %}
+  <form method="post" action="/clip/{{ clip.id }}/regenerate{{ view_query }}" hx-post="/clip/{{ clip.id }}/regenerate{{ view_query }}"
+        hx-target="#action-error" hx-disabled-elt="find button">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="version" value="{{ v.version }}">
+    <label for="regenerate-note">Note for the new script</label>
+    <textarea id="regenerate-note" name="note" maxlength="{{ max_note_chars }}" rows="3"></textarea>
+    <p class="muted">{{ r.left }} of {{ max_regenerates }} regenerates left.</p>
+    <button type="submit" id="regenerate-btn">Regenerate with note</button>
+  </form>
+  {% elif r.blocked %}
+  <p class="muted">{{ r.blocked }}</p>
+  {% elif clip.status == "pending_review" %}
+  <p class="muted">Regenerated {{ r.used }} times, the most allowed: approve or reject it.</p>
+  {% endif %}
+  {% endif %}
+</section>

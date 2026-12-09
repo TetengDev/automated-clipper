@@ -128,7 +128,7 @@ ALERT_MARKER = ".no_short_alert_sent"
 """In the job's media dir: the day's "no commentary Short" alert went out."""
 
 
-class _Drop(Exception):
+class Drop(Exception):
     """This candidate cannot be used; the message is its reason."""
 
 
@@ -188,7 +188,7 @@ def candidates_per_day(job: Job, creators: AppConfig, env: Mapping[str, str] | N
 
 def clip_url(twitch_clip_id: str) -> str:
     if not _CLIP_ID.fullmatch(twitch_clip_id):
-        raise _Drop("not a Twitch clip id")
+        raise Drop("not a Twitch clip id")
     return CLIP_URL.format(twitch_clip_id)
 
 
@@ -233,7 +233,7 @@ class ClipYtDlp(YtDlp):
             stdout = self._run(extra, url, self.probe_timeout_s).stdout
         except YtDlpError as exc:
             if "[twitch:clips]" in str(exc) and "list index out of range" in str(exc):
-                raise _Drop("the Twitch clip has no formats") from None
+                raise Drop("the Twitch clip has no formats") from None
             raise
         try:
             info = json.loads(stdout)
@@ -320,7 +320,7 @@ def _each(
     for candidate in candidates:
         try:
             work(candidate)
-        except (_Drop, PermanentError) as exc:
+        except (Drop, PermanentError) as exc:
             _drop(ctx, job, candidate, what, exc, cleared)
         except StageTimeout:
             raise
@@ -477,7 +477,7 @@ def _fetch_one(
     info = ytdlp.probe_clip(url)
     choice = choose_format(info.get("formats"))
     if choice is None:
-        raise _Drop("no downloadable format")
+        raise Drop("no downloadable format")
     format_id, kind = choice
     for stale in (*_sources(cdir), cdir / AUDIO_NAME):
         stale.unlink(missing_ok=True)
@@ -569,7 +569,7 @@ def transcribe_sources(
     def work(candidate: Candidate) -> None:
         cdir = candidate.dir(ctx.media_dir)
         if not (cdir / AUDIO_NAME).is_file():
-            raise _Drop(f"{AUDIO_NAME} is missing")
+            raise Drop(f"{AUDIO_NAME} is missing")
         tr.transcribe(job, dataclasses.replace(ctx, media_dir=cdir), transcriber=backend)
         path = f"{CANDIDATES_DIR}/{candidate.id}/{TRANSCRIPT_NAME}"
         _record(ctx, job, candidate.id, transcript_path=path)

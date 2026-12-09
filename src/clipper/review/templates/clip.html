@@ -28,12 +28,14 @@
     {% if v.caption %}<p class="caption">{{ v.caption }}</p>{% endif %}
     {% if v.hashtags %}<p class="muted">{{ v.hashtags | join(" ") }}</p>{% endif %}
     {% if v.reason %}<h2>Why Claude picked it</h2><p>{{ v.reason }}</p>{% endif %}
+    {% if commentary %}{% include "_commentary.html" %}{% else %}
     {% set at = "%d:%02d" % ((v.start_s // 60) | int, (v.start_s % 60) | int) %}
     {% if clip.source_url %}
     <p><a href="{{ clip.source_url }}" target="_blank" rel="noopener noreferrer" id="source-link">
       {{ clip.source_title or "Source" }} @ {{ at }}</a></p>
     {% else %}
     <p class="muted">{{ clip.source_title or "Source" }} @ {{ at }} (no valid source link)</p>
+    {% endif %}
     {% endif %}
 
     {% include "_clip_variants.html" %}
@@ -84,6 +86,7 @@
       <button type="submit" id="approve-btn">Retry export</button>
     </form>
     {% endif %}
+    {% if commentary %}{% include "_commentary_regenerate.html" %}{% endif %}
 
     <h2>Versions</h2>
     <ul class="versions">

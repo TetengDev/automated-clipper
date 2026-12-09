@@ -675,11 +675,28 @@ def run_worker(
     poll_seconds: Annotated[float, typer.Option(min=0.1, help="Idle sleep.")] = (
         jobs.DEFAULT_POLL_SECONDS
     ),
-    once: Annotated[bool, typer.Option(help="Run one stage of one job, then exit.")] = False,
+    once: Annotated[
+        bool,
+        typer.Option(help="Run due commentary review work and one stage of one job, then exit."),
+    ] = False,
+    review_url: Annotated[
+        str | None,
+        typer.Option(
+            envvar="CLIPPER_REVIEW_URL",
+            help="The review app's base URL, linked in the daily commentary ping.",
+        ),
+    ] = None,
 ) -> None:
     """Process queued jobs through the clip pipeline."""
     if recover_id is not None and not recover_id.isprintable():
         _fail("run-worker: --recover-id must not contain control characters")
+    from clipper.commentary.ping import review_url as checked_review_url
+
+    try:
+        # A value of only spaces (an emptied .env line) means unset, as an empty one does.
+        base_url = checked_review_url(review_url) if review_url and review_url.strip() else None
+    except ValueError as exc:
+        _fail(f"run-worker: {exc}")
     from clipper.accounts import accounts_by_id
 
     app_ctx = _app(ctx)
@@ -735,6 +752,20 @@ def run_worker(
     )
     submitting = SubmissionPass(posting_conn, LiveCampaigns(live), notify, alert)
     worker.posting = ChainedPasses([posting, submitting])
+    # Commentary review (CLP-149b) runs on the job thread with the worker's connection:
+    # the daily ready ping to the pings webhook, then one "regenerate with note" request.
+    from clipper.commentary.ping import ReadyPing
+    from clipper.pipeline.commentary_regenerate import RegeneratePass
+
+    worker.review = ChainedPasses(
+        [
+            ReadyPing(conn, notify, review_url=base_url),
+            RegeneratePass(
+                conn=conn, config=cfg, worker_id=worker.worker_id, media_root=media_dir,
+                alert=alert,
+            ),
+        ]
+    )  # fmt: skip
     try:
         if recover_id:
             worker.recover(recover_id)

@@ -30,6 +30,7 @@ from clipper.clips import (
     InvalidTransition,
     QueueFilter,
 )
+from clipper.commentary import regenerate
 from clipper.config import always_sensitive
 from clipper.db import connect
 from clipper.export import export_clip, sweep_staging
@@ -46,6 +47,7 @@ from clipper.posting import repo as post_repo
 from clipper.posting.models import Post, PostStatus
 from clipper.posting.scheduler import schedule_for_clip
 from clipper.review.app import flash, get_db, render, require_user
+from clipper.review.commentary import commentary_view
 from clipper.urls import COMMENTARY
 
 router = APIRouter()
@@ -282,6 +284,9 @@ def clip_detail(request: Request, clip_id: ClipId, _user: User, conn: Conn, view
                 p: links_or_mentions(f"{v.title}\n{v.caption}")
                 for p, v in clip.current.variants.items()
             },
+            "commentary": commentary_view(conn, request.app.state.media_root, clip),
+            "max_regenerates": regenerate.MAX_REGENERATES,
+            "max_note_chars": regenerate.MAX_NOTE_CHARS,
         },
     )
 
@@ -482,6 +487,39 @@ def reject_clip(
     if result.changed:
         flash(request, f"Clip {clip_id} rejected ({reason_tag}).")
     return _move_on(request, conn, clip_id, view)
+
+
+# The form bound only caps the request size; the note's limit is checked by
+# `request_regenerate` so the reviewer gets the review app's own error.
+RegenerateNote = Annotated[str, Form(max_length=4_000)]
+PageVersion = Annotated[int, Form(ge=1, le=MAX_ID)]
+"""The version the page showed; required, so a regenerate never lands on another version."""
+
+
+@router.post("/clip/{clip_id}/regenerate")
+def regenerate_clip(
+    request: Request,
+    clip_id: ClipId,
+    _user: User,
+    conn: Conn,
+    view: View,
+    version: PageVersion,
+    note: RegenerateNote = "",
+) -> Response:
+    """ "Regenerate with note" on a commentary Short (CLP-149b): record the request and move
+    the Short to `re_rendering`; the worker writes, voices and renders the new version.
+    Only from `pending_review`, on the version the page showed, at most 3 times per Short."""
+    try:
+        regenerate.request_regenerate(conn, clip_id, note, _now(request), expected_version=version)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="commentary Short not found") from None
+    except regenerate.RegenerateRefused as exc:
+        return _action_error(request, str(exc), exc.status_code)
+    flash(request, f"Clip {clip_id}: regenerating with your note.")
+    location = f"/clip/{clip_id}{_view_query(view)}"
+    if _is_htmx(request):
+        return Response(status_code=200, headers={"HX-Redirect": location})
+    return RedirectResponse(location, status_code=303)
 
 
 @router.get("/media/clip/{clip_id}/{version}/{kind}")

@@ -1548,6 +1548,77 @@ def test_regenerate_may_reuse_its_own_shorts_clips_but_not_the_others(conn, medi
     assert f"clip_id: {XQC}" not in prompt  # the other Short keeps its clip
 
 
+# Rotation on regenerate (CLP-149b, owner 2026-12-05): the new story is checked against the
+# channel's last 5 Shorts and the day's other stories, never the version it replaces.
+
+
+def _regenerate(conn, media, clip_id: int, *raw: dict[str, Any]) -> tuple[Any, FakeCli]:
+    fake = FakeCli(reply(*raw))
+    draft = cscript.draft_stories(
+        _job(),
+        _ctx(conn, media),
+        _channel(),
+        _config().settings_for(_channel()),
+        runner=fake,
+        wanted=1,
+        regenerate=clip_id,
+    )
+    return draft, fake
+
+
+def _regen_fmt(hook: str, structure: str) -> dict[str, str]:
+    return {"hook_type": hook, "structure": structure, "topic": "chase"}
+
+
+def test_regenerate_drops_a_story_with_the_hook_type_of_the_days_other_short(conn, media, day):
+    run(conn, media, FakeCli(reply(kai_story(), xqc_story())))
+    kai_clip = stories(conn)[0]["id"]
+
+    draft, fake = _regenerate(
+        conn, media, kai_clip, kai_story(format=_regen_fmt("bold_claim", "story_arc"))
+    )
+
+    assert draft.kept == []
+    assert "same hook_type as the latest Short (bold_claim)" in draft.dropped[0].reason
+    assert '"structure": "hot_take"' in fake.calls[0]["stdin"]  # the prompt lists it too
+
+
+def test_regenerate_may_repeat_the_format_of_the_version_it_replaces(conn, media, day):
+    run(conn, media, FakeCli(reply(kai_story(), xqc_story())))
+    kai_clip = stories(conn)[0]["id"]
+
+    draft, _ = _regenerate(conn, media, kai_clip, kai_story())  # question/play_by_play again
+
+    assert len(draft.kept) == 1
+
+
+def test_regenerate_counts_all_5_earlier_shorts_beside_the_days_others(conn, media, day):
+    _past_short(conn, 10, 1, _fmt("stakes", "story_arc"), created_at="2026-11-20T10:00:00Z")
+    for i, hook in enumerate(("quote", "numbers", "quote", "numbers")):
+        _past_short(conn, 11 + i, 1, _fmt(hook, "ranking"), created_at=f"2026-11-2{1 + i}T10:00Z")
+    run(conn, media, FakeCli(reply(kai_story(), xqc_story())))
+    kai_clip = stories(conn)[0]["id"]
+
+    draft, _ = _regenerate(
+        conn, media, kai_clip, kai_story(format=_regen_fmt("stakes", "story_arc"))
+    )
+
+    assert draft.kept == []
+    assert "stakes/story_arc was used in the last" in draft.dropped[0].reason
+
+
+def test_regenerate_ignores_a_rejected_or_archived_short_of_the_day(conn, media, day):
+    run(conn, media, FakeCli(reply(kai_story(), xqc_story())))
+    kai_clip, xqc_clip = (r["id"] for r in stories(conn))
+    conn.execute("UPDATE clips SET status = 'rejected' WHERE id = ?", (xqc_clip,))
+
+    draft, _ = _regenerate(
+        conn, media, kai_clip, kai_story(format=_regen_fmt("bold_claim", "story_arc"))
+    )
+
+    assert len(draft.kept) == 1
+
+
 # --- review fixes (2026-11-26) -----------------------------------------------------------------
 # A. one repair call
 

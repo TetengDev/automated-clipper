@@ -66,11 +66,30 @@ jobs:
 
       # The pins come from the code (config.WHISPER_MODELS, reframe.MODEL_SHA256). Each
       # fetch fails the step if the download cannot be fetched or verified.
+      # The Kokoro files (about 340 MB, pinned by SHA256 in tts.py) are cached on dev and
+      # keyed on tts.py, so they download again only when the pins change. Without them the
+      # real-Kokoro test skips, and a skip fails this workflow.
+      - name: Restore Kokoro model
+        id: kokoro-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/models/kokoro
+          key: kokoro-${{ hashFiles('src/clipper/pipeline/tts.py') }}
+
       - name: Fetch models
         run: |
           read -r repo sha < <(uv run python -c "from clipper.config import WHISPER_MODELS as M; print(*M['tiny'][:2])")
           uv run python -m clipper.pipeline.local_asr fetch "$repo" "$sha" "$CLIPPER_MODELS_DIR"
           uv run python -c "import sys; from clipper.pipeline.reframe import ensure_model; sys.exit(ensure_model() is None)"
+          # Checks the restored files against the pins and downloads only what is missing or wrong.
+          uv run python -I -m clipper.pipeline.tts fetch "$CLIPPER_MODELS_DIR/kokoro"
+
+      - name: Save Kokoro model
+        if: github.ref == 'refs/heads/dev' && steps.kokoro-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/models/kokoro
+          key: ${{ steps.kokoro-cache.outputs.cache-primary-key }}
 
       # The live YouTube probe is left out: YouTube often bot-blocks GitHub runner IPs, so
       # it would fail for reasons outside the code. Run it by hand (docs/DEPLOYMENT.md).
